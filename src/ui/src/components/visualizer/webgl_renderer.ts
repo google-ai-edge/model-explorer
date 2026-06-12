@@ -624,13 +624,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     });
 
     effect(() => {
-      const runs = this.nodeDataProviderExtensionService.getRunsForModelGraph(
-        this.curModelGraph,
-      );
-      this.curNodeDataProviderRuns = {};
-      for (const run of runs) {
-        this.curNodeDataProviderRuns[run.runId] = run;
-      }
+      this.updateCurNodeDataProviderRuns();
     });
 
     effect(() => {
@@ -2068,6 +2062,20 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     return this.nodesToRenderMap[nodeId] != null;
   }
 
+  private updateCurNodeDataProviderRuns(): Record<
+    string,
+    NodeDataProviderRunData
+  > {
+    const runs = this.nodeDataProviderExtensionService.getRunsForModelGraph(
+      this.curModelGraph,
+    );
+    this.curNodeDataProviderRuns = {};
+    for (const run of runs) {
+      this.curNodeDataProviderRuns[run.runId] = run;
+    }
+    return this.curNodeDataProviderRuns;
+  }
+
   sendLocateNodeRequest(
     nodeId: string,
     rendererId: string,
@@ -2092,7 +2100,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         eventType: WorkerEventType.LOCATE_NODE_REQ,
         modelGraphId: this.curModelGraph.id,
         showOnNodeItemTypes: this.curShowOnNodeItemTypes,
-        nodeDataProviderRuns: this.curNodeDataProviderRuns,
+        nodeDataProviderRuns: this.updateCurNodeDataProviderRuns(),
         selectedNodeDataProviderRunId:
           this.nodeDataProviderExtensionService.getSelectedRunForModelGraph(
             this.paneId,
@@ -2125,7 +2133,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       eventType: WorkerEventType.RELAYOUT_GRAPH_REQ,
       modelGraphId: this.curModelGraph.id,
       showOnNodeItemTypes: showOnNodeItemTypes || this.curShowOnNodeItemTypes,
-      nodeDataProviderRuns: this.curNodeDataProviderRuns,
+      nodeDataProviderRuns: this.updateCurNodeDataProviderRuns(),
       selectedNodeDataProviderRunId:
         this.nodeDataProviderExtensionService.getSelectedRunForModelGraph(
           this.paneId,
@@ -2657,16 +2665,16 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       curRun?.nodeDataProviderData?.[this.curModelGraph.id]
         ?.showExpandedSummaryOnGroupNode;
 
-    // Relayout the graph if `showExpandedSummaryOnGroupNode` is changed
-    // between previous run and current run.
+    // Relayout the graph if the expanded group-node summary is newly enabled
+    // or remains enabled while the selected run/results changed. The summary
+    // affects collapsed group node width/height, so a plain re-render can leave
+    // stale node dimensions from a previous layout.
     if (
+      curShowExpandedSummaryOnGroupNode ||
       prevShowExpandedSummaryOnGroupNode !== curShowExpandedSummaryOnGroupNode
     ) {
       this.sendRelayoutGraphRequest(this.selectedNodeId);
-    }
-    // Re-render the graph without re-laying out if
-    // `showExpandedSummaryOnGroupNode` is not changed.do {
-    else {
+    } else {
       this.renderGraph();
       this.updateNodesStyles();
       this.renderDiffHighlights();
@@ -2750,7 +2758,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       // state.
       expand: expandOverride == null ? !node?.expanded : expandOverride,
       showOnNodeItemTypes: this.curShowOnNodeItemTypes,
-      nodeDataProviderRuns: this.curNodeDataProviderRuns,
+      nodeDataProviderRuns: this.updateCurNodeDataProviderRuns(),
       selectedNodeDataProviderRunId:
         this.nodeDataProviderExtensionService.getSelectedRunForModelGraph(
           this.paneId,
