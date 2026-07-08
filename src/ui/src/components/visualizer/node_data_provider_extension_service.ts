@@ -60,6 +60,20 @@ declare interface ExternalReadFileResp {
 const READ_TEXT_FILE_API_PATH = '/api/v1/read_text_file';
 const LOAD_NODE_DATA_API_PATH = '/api/v1/load_node_data';
 
+/** Returns remote node-data paths with duplicate entries removed. */
+export function uniqueRemoteNodeDataPaths(paths: string[]): string[] {
+  const seenPaths = new Set<string>();
+  const uniquePaths: string[] = [];
+  for (const path of paths) {
+    if (seenPaths.has(path)) {
+      continue;
+    }
+    seenPaths.add(path);
+    uniquePaths.push(path);
+  }
+  return uniquePaths;
+}
+
 /**
  * A service to manage all node data provider extension executions.
  */
@@ -699,6 +713,8 @@ export class NodeDataProviderExtensionService {
     const remoteNodeDataPaths = Object.values(this.runs())
       .filter((run) => run.remotePath != null)
       .map((run) => run.remotePath!);
-    this.appService.remoteNodeDataPaths.set(remoteNodeDataPaths);
+    this.appService.remoteNodeDataPaths.set(
+      uniqueRemoteNodeDataPaths(remoteNodeDataPaths),
+    );
   }
 }
