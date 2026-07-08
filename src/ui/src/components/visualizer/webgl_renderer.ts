@@ -389,6 +389,8 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   private curSelectedRenderer?: RendererInfo;
   private portal: ComponentPortal<IoTree> | null = null;
   private showBusySpinnerTimeoutRef = -1;
+  private nextBusyRequestSeq = 0;
+  private readonly pendingBusyRequestIds = new Set<string>();
   private prevNodeDataProviderData:
     | Record<string, NodeDataProviderResultProcessedData>
     | undefined = undefined;
@@ -458,10 +460,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   private readonly messageEventListener = (
     event: MessageEvent<WorkerEvent>,
   ) => {
-    this.hideBusySpinner();
     const workerEvent = event.data;
     switch (workerEvent.eventType) {
       case WorkerEventType.EXPAND_OR_COLLAPSE_GROUP_NODE_RESP:
+        this.completeBusyRequest(workerEvent.busyRequestId);
         if (
           this.shouldHandleWorkerModelGraphResponse(
             workerEvent.rendererId,
@@ -479,6 +481,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         }
         break;
       case WorkerEventType.RELAYOUT_GRAPH_RESP:
+        this.completeBusyRequest(workerEvent.busyRequestId);
         if (
           this.shouldHandleWorkerModelGraphResponse(
             workerEvent.rendererId,
@@ -499,6 +502,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         }
         break;
       case WorkerEventType.LOCATE_NODE_RESP:
+        this.completeBusyRequest(workerEvent.busyRequestId);
         if (
           this.shouldHandleWorkerModelGraphResponse(
             workerEvent.rendererId,
@@ -1279,7 +1283,6 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         responseCollectionLabel: modelGraph.collectionLabel,
         currentCollectionLabel: this.curModelGraph?.collectionLabel,
       });
-      this.hideBusySpinner();
       return false;
     }
     return true;
@@ -1467,6 +1470,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy() {
+    this.cleanupBusyRequests();
     if (!this.inPopup) {
       this.paneRendererRegistry.unregister(this.paneId, this);
     }
@@ -2119,10 +2123,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     noNodeShake = false,
     select = false,
   ) {
-    this.showBusySpinnerWithDelay();
+    const busyRequestId = this.startBusyRequest();
 
     if (this.isNodeRendered(nodeId)) {
-      this.hideBusySpinner();
+      this.completeBusyRequest(busyRequestId);
       this.handleLocateNodeDone(
         rendererId,
         this.curModelGraph,
@@ -2147,6 +2151,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         rendererId,
         noNodeShake,
         select,
+        busyRequestId,
         config: this.appService.config(),
         edgeTensorMode: this.isEdgeTensorMode(),
       };
@@ -2164,7 +2169,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     forRestoringSnapshotAfterTogglingFlattenLayers?: boolean,
     triggerNavigationSync = true,
   ) {
-    this.showBusySpinnerWithDelay();
+    const busyRequestId = this.startBusyRequest();
 
     const nodeDataProviderRuns = this.curNodeDataProviderRuns;
     const selectedNodeDataProviderRunId =
@@ -2201,6 +2206,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       clearAllExpandStates,
       forRestoringSnapshotAfterTogglingFlattenLayers,
       triggerNavigationSync,
+      busyRequestId,
       config: this.appService.config(),
       edgeTensorMode: this.isEdgeTensorMode(),
     };
@@ -2824,7 +2830,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     all = false,
     expandOverride?: boolean,
   ) {
-    this.showBusySpinnerWithDelay();
+    const busyRequestId = this.startBusyRequest();
 
     const req: ExpandOrCollapseGroupNodeRequest = {
       eventType: WorkerEventType.EXPAND_OR_COLLAPSE_GROUP_NODE_REQ,
@@ -2844,6 +2850,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       paneId: this.paneId,
       all,
       ts: Date.now(),
+      busyRequestId,
       config: this.appService.config(),
       edgeTensorMode: this.isEdgeTensorMode(),
     };
@@ -4291,27 +4298,53 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     return overlayRef;
   }
 
-  private showBusySpinnerWithDelay() {
-    this.hideBusySpinner();
+  private startBusyRequest(): string {
+    const busyRequestId = `${this.rendererId}:${++this.nextBusyRequestSeq}`;
+    this.pendingBusyRequestIds.add(busyRequestId);
+    this.updateBusySpinner();
+    return busyRequestId;
+  }
+
+  private completeBusyRequest(busyRequestId: string | undefined) {
+    if (!busyRequestId) {
+      return;
+    }
+    this.pendingBusyRequestIds.delete(busyRequestId);
+    this.updateBusySpinner();
+  }
+
+  private cleanupBusyRequests() {
+    this.pendingBusyRequestIds.clear();
+    this.updateBusySpinner();
+  }
+
+  private updateBusySpinner() {
+    if (this.pendingBusyRequestIds.size === 0) {
+      if (this.showBusySpinnerTimeoutRef >= 0) {
+        clearTimeout(this.showBusySpinnerTimeoutRef);
+        this.showBusySpinnerTimeoutRef = -1;
+      }
+      if (this.showBusySpinner) {
+        this.snackBar.dismiss();
+        this.showBusySpinner = false;
+        this.changeDetectorRef.detectChanges();
+      }
+      return;
+    }
+
+    if (this.showBusySpinner || this.showBusySpinnerTimeoutRef >= 0) {
+      return;
+    }
 
     this.showBusySpinnerTimeoutRef = window.setTimeout(() => {
-      if (this.showBusySpinnerTimeoutRef < 0) {
+      this.showBusySpinnerTimeoutRef = -1;
+      if (this.pendingBusyRequestIds.size === 0) {
         return;
       }
       this.snackBar.open('Processing. Please wait...');
       this.showBusySpinner = true;
       this.changeDetectorRef.detectChanges();
     }, 1000);
-  }
-
-  private hideBusySpinner() {
-    if (this.showBusySpinnerTimeoutRef >= 0) {
-      clearTimeout(this.showBusySpinnerTimeoutRef);
-      this.showBusySpinnerTimeoutRef = -1;
-    }
-    this.snackBar.dismiss();
-    this.showBusySpinner = false;
-    this.changeDetectorRef.detectChanges();
   }
 
   private revealNode(nodeId: string, triggerNavigationSync = true): boolean {

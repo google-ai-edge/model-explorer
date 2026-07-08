@@ -139,6 +139,7 @@ self.addEventListener('message', (event: Event) => {
         groupNodeId: workerEvent.groupNodeId,
         rendererId: workerEvent.rendererId,
         deepestExpandedGroupNodeIds,
+        busyRequestId: workerEvent.busyRequestId,
       };
       postMessage(resp);
       break;
@@ -178,6 +179,7 @@ self.addEventListener('message', (event: Event) => {
         eventType: WorkerEventType.RELAYOUT_GRAPH_RESP,
         modelGraph,
         selectedNodeId: workerEvent.selectedNodeId,
+        busyRequestId: workerEvent.busyRequestId,
         rendererId: workerEvent.rendererId,
         forRestoringUiState: workerEvent.forRestoringUiState,
         rectToZoomFit: workerEvent.rectToZoomFit,
@@ -218,6 +220,7 @@ self.addEventListener('message', (event: Event) => {
         eventType: WorkerEventType.LOCATE_NODE_RESP,
         modelGraph,
         nodeId: workerEvent.nodeId,
+        busyRequestId: workerEvent.busyRequestId,
         rendererId: workerEvent.rendererId,
         deepestExpandedGroupNodeIds,
         noNodeShake: workerEvent.noNodeShake,
