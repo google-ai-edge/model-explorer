@@ -524,6 +524,9 @@ export class UrlService {
   }
 
   private decodeUrl() {
+    console.warn('[Model Explorer startup] Decoding URL', {
+      searchLength: document.location.search.length,
+    });
     const params = new URLSearchParams(document.location.search);
     const startupId = params.get(QueryParamKey.STARTUP);
     this.startupConfigId =
@@ -531,6 +534,9 @@ export class UrlService {
 
     const data = params.get(QueryParamKey.DATA);
     if (data) {
+      console.warn('[Model Explorer startup] Found data query param', {
+        encodedLength: data.length,
+      });
       const json = JSON.parse(data);
       let decodedData = json as EncodedUrlData;
 
@@ -560,6 +566,14 @@ export class UrlService {
       this.nodeData = decodedData.nodeData;
       this.syncNavigation = decodedData.sync;
       this.nodeDataTargets = decodedData.nodeDataTargets;
+      console.warn('[Model Explorer startup] Decoded URL data', {
+        models: this.models?.map((model) => model.url),
+        nodeDataCount: this.nodeData?.length ?? 0,
+        nodeDataTargetCount: this.nodeDataTargets?.length ?? 0,
+        hasUiState: this.uiState != null,
+        paneStateCount: this.uiState?.paneStates?.length ?? 0,
+        syncMode: this.syncNavigation?.mode,
+      });
     }
 
     const renderer = params.get(QueryParamKey.RENDERER);

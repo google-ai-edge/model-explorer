@@ -486,6 +486,14 @@ export class AppService {
     this.uiStateService.setFlattenLayers(flattenLayers, paneIndex);
 
     // Kick off graph processing.
+    console.warn('[Model Explorer startup] Posting split-pane PROCESS_GRAPH_REQ', {
+      paneId,
+      graphId: graph.id,
+      collectionLabel: graph.collectionLabel,
+      nodeCount: graph.nodes.length,
+      initialLayout,
+      flattenLayers,
+    });
     const processGraphReq: ProcessGraphRequest = {
       eventType: WorkerEventType.PROCESS_GRAPH_REQ,
       graph,
@@ -652,9 +660,18 @@ export class AppService {
     //
     // TODO: properly cache the processed graph.
     this.setPaneLoading(paneId);
+    const graph = this.paneIdToGraph[paneId];
+    console.warn('[Model Explorer startup] Posting PROCESS_GRAPH_REQ', {
+      paneId,
+      graphId: graph?.id,
+      collectionLabel: graph?.collectionLabel,
+      nodeCount: graph?.nodes?.length ?? 0,
+      initialLayout,
+      flattenLayers,
+    });
     const processGraphReq: ProcessGraphRequest = {
       eventType: WorkerEventType.PROCESS_GRAPH_REQ,
-      graph: this.paneIdToGraph[paneId],
+      graph,
       showOnNodeItemTypes: this.getShowOnNodeItemTypes(paneId, paneId),
       nodeDataProviderRuns: {},
       config: this.config ? this.config() : undefined,

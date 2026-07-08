@@ -43,7 +43,12 @@ import {GraphExpander} from './graph_expander';
 import {GraphLayout} from './graph_layout';
 import {GraphProcessor} from './graph_processor';
 import {IdenticalGroupsFinder} from './identical_groups_finder';
-import {updateProcessingProgress} from './utils';
+import {
+  logWorkerStageEnd,
+  logWorkerStageStart,
+  runLoggedWorkerStage,
+  updateProcessingProgress,
+} from './utils';
 
 import '../../../../public/static_files/worker_deps.js';
 
@@ -70,6 +75,14 @@ self.addEventListener('message', (event: Event) => {
         workerEvent.edgeTensorMode === true,
       );
       cacheModelGraph(modelGraph, workerEvent.paneId);
+      const responseStartTime = logWorkerStageStart(
+        workerEvent.paneId,
+        'Posting processed graph response',
+        {
+          modelNodes: modelGraph.nodes.length,
+          rootNodes: modelGraph.rootNodes.length,
+        },
+      );
       const resp: ProcessGraphResponse = {
         eventType: WorkerEventType.PROCESS_GRAPH_RESP,
         modelGraph,
@@ -77,6 +90,11 @@ self.addEventListener('message', (event: Event) => {
         replace: workerEvent.replace,
       };
       postMessage(resp);
+      logWorkerStageEnd(
+        workerEvent.paneId,
+        'Posting processed graph response',
+        responseStartTime,
+      );
       break;
     }
     case WorkerEventType.PREPARE_POPUP_REQ: {
@@ -239,18 +257,31 @@ function handleProcessGraph(
   let error: string | undefined = undefined;
 
   // Processes the given input graph `Graph` into a `ModelGraph`.
-  const processor = new GraphProcessor(
+  const modelGraph = runLoggedWorkerStage(
     paneId,
-    graph,
-    config,
-    showItemOnNodeTypes,
-    {},
-    groupNodeChildrenCountThreshold,
-    false,
-    flattenLayers,
-    keepLayersWithASingleChild,
+    'Processing graph',
+    () => {
+      const processor = new GraphProcessor(
+        paneId,
+        graph,
+        config,
+        showItemOnNodeTypes,
+        {},
+        groupNodeChildrenCountThreshold,
+        false,
+        flattenLayers,
+        keepLayersWithASingleChild,
+      );
+      return processor.process();
+    },
+    {
+      graphId: graph.id,
+      inputNodes: graph.nodes.length,
+      initialLayout,
+      flattenLayers,
+      keepLayersWithASingleChild,
+    },
   );
-  const modelGraph = processor.process();
 
   // Check nodes with empty ids.
   if (modelGraph.nodesById[''] != null) {
@@ -271,11 +302,21 @@ function handleProcessGraph(
       config,
       edgeTensorMode,
     );
-    try {
-      layout.layout();
-    } catch (e) {
-      error = `Failed to layout graph: ${e}`;
-    }
+    runLoggedWorkerStage(
+      paneId,
+      ProcessingLabel.LAYING_OUT_ROOT_LAYER,
+      () => {
+        try {
+          layout.layout();
+        } catch (e) {
+          error = `Failed to layout graph: ${e}`;
+        }
+      },
+      {
+        modelNodes: modelGraph.nodes.length,
+        rootNodes: modelGraph.rootNodes.length,
+      },
+    );
   }
   updateProcessingProgress(
     paneId,
@@ -284,8 +325,15 @@ function handleProcessGraph(
   );
 
   // Find identical groups.
-  const identicalGroupsFinder = new IdenticalGroupsFinder(modelGraph);
-  identicalGroupsFinder.markIdenticalGroups();
+  runLoggedWorkerStage(
+    paneId,
+    ProcessingLabel.FINDING_IDENTICAL_LAYERS,
+    () => {
+      const identicalGroupsFinder = new IdenticalGroupsFinder(modelGraph);
+      identicalGroupsFinder.markIdenticalGroups();
+    },
+    {modelNodes: modelGraph.nodes.length},
+  );
   updateProcessingProgress(paneId, ProcessingLabel.FINDING_IDENTICAL_LAYERS);
   return modelGraph;
 }
