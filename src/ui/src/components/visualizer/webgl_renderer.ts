@@ -462,7 +462,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     const workerEvent = event.data;
     switch (workerEvent.eventType) {
       case WorkerEventType.EXPAND_OR_COLLAPSE_GROUP_NODE_RESP:
-        if (this.rendererId === workerEvent.rendererId) {
+        if (
+          this.shouldHandleWorkerModelGraphResponse(
+            workerEvent.rendererId,
+            workerEvent.modelGraph,
+            'EXPAND_OR_COLLAPSE_GROUP_NODE_RESP',
+          )
+        ) {
           this.handleExpandOrCollapseGroupNodeDone(
             workerEvent.modelGraph,
             workerEvent.rendererId,
@@ -473,7 +479,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         }
         break;
       case WorkerEventType.RELAYOUT_GRAPH_RESP:
-        if (this.rendererId === workerEvent.rendererId) {
+        if (
+          this.shouldHandleWorkerModelGraphResponse(
+            workerEvent.rendererId,
+            workerEvent.modelGraph,
+            'RELAYOUT_GRAPH_RESP',
+          )
+        ) {
           this.handleReLayoutGraphDone(
             workerEvent.rendererId,
             workerEvent.modelGraph,
@@ -487,7 +499,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         }
         break;
       case WorkerEventType.LOCATE_NODE_RESP:
-        if (this.rendererId === workerEvent.rendererId) {
+        if (
+          this.shouldHandleWorkerModelGraphResponse(
+            workerEvent.rendererId,
+            workerEvent.modelGraph,
+            'LOCATE_NODE_RESP',
+          )
+        ) {
           this.handleLocateNodeDone(
             workerEvent.rendererId,
             workerEvent.modelGraph,
@@ -1238,6 +1256,33 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
 
         this.renderAll();
       });
+  }
+
+  private shouldHandleWorkerModelGraphResponse(
+    rendererId: string,
+    modelGraph: ModelGraph,
+    eventName: string,
+  ): boolean {
+    if (this.rendererId !== rendererId) {
+      return false;
+    }
+    // A pane keeps the same renderer id when switching to another graph, while
+    // worker requests from the previous graph can still be in flight. Ignore
+    // those stale responses so an old graph cannot overwrite the newly selected
+    // graph or leave the renderer busy snackbar stuck.
+    if (this.curModelGraph?.id !== modelGraph.id) {
+      console.warn('[Model Explorer startup] Ignoring stale worker response', {
+        eventName,
+        rendererId,
+        responseModelGraphId: modelGraph.id,
+        currentModelGraphId: this.curModelGraph?.id,
+        responseCollectionLabel: modelGraph.collectionLabel,
+        currentCollectionLabel: this.curModelGraph?.collectionLabel,
+      });
+      this.hideBusySpinner();
+      return false;
+    }
+    return true;
   }
 
   ngOnInit() {
@@ -2121,16 +2166,33 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   ) {
     this.showBusySpinnerWithDelay();
 
+    const nodeDataProviderRuns = this.curNodeDataProviderRuns;
+    const selectedNodeDataProviderRunId =
+      this.nodeDataProviderExtensionService.getSelectedRunForModelGraph(
+        this.paneId,
+        this.curModelGraph,
+      )?.runId;
+    console.warn('[Model Explorer startup] Posting RELAYOUT_GRAPH_REQ', {
+      paneId: this.paneId,
+      rendererId: this.rendererId,
+      modelGraphId: this.curModelGraph.id,
+      collectionLabel: this.curModelGraph.collectionLabel,
+      nodeCount: this.curModelGraph.nodes.length,
+      selectedNodeId: nodeId,
+      targetDeepestGroupNodeIdsToExpand,
+      clearAllExpandStates,
+      forRestoringUiState,
+      forRestoringSnapshotAfterTogglingFlattenLayers,
+      triggerNavigationSync,
+      nodeDataProviderRunCount: Object.keys(nodeDataProviderRuns).length,
+      selectedNodeDataProviderRunId,
+    });
     const req: RelayoutGraphRequest = {
       eventType: WorkerEventType.RELAYOUT_GRAPH_REQ,
       modelGraphId: this.curModelGraph.id,
       showOnNodeItemTypes: showOnNodeItemTypes || this.curShowOnNodeItemTypes,
-      nodeDataProviderRuns: this.curNodeDataProviderRuns,
-      selectedNodeDataProviderRunId:
-        this.nodeDataProviderExtensionService.getSelectedRunForModelGraph(
-          this.paneId,
-          this.curModelGraph,
-        )?.runId,
+      nodeDataProviderRuns,
+      selectedNodeDataProviderRunId,
       selectedNodeId: nodeId,
       targetDeepestGroupNodeIdsToExpand,
       rendererId: this.rendererId,
@@ -2590,6 +2652,18 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     targetDeepestGroupNodeIdsToExpand?: string[],
     triggerNavigationSync?: boolean,
   ) {
+    console.warn('[Model Explorer startup] Received RELAYOUT_GRAPH_RESP', {
+      paneId: this.paneId,
+      rendererId,
+      modelGraphId: modelGraph.id,
+      collectionLabel: modelGraph.collectionLabel,
+      nodeCount: modelGraph.nodes.length,
+      selectedNodeId,
+      targetDeepestGroupNodeIdsToExpand,
+      forRestoringUiState,
+      forRestoringSnapshotAfterTogglingFlattenLayers,
+      triggerNavigationSync,
+    });
     this.updateCurModelGraph(modelGraph);
     this.updateNodesAndEdgesToRender();
 
@@ -2650,6 +2724,16 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     prevRun: NodeDataProviderRunData | undefined,
     curRun: NodeDataProviderRunData | undefined,
   ) {
+    console.warn('[Model Explorer startup] Node data provider results changed', {
+      paneId: this.paneId,
+      rendererId: this.rendererId,
+      modelGraphId: this.curModelGraph.id,
+      collectionLabel: this.curModelGraph.collectionLabel,
+      previousRunId: prevRun?.runId,
+      previousRunName: prevRun?.runName,
+      currentRunId: curRun?.runId,
+      currentRunName: curRun?.runName,
+    });
     const prevShowExpandedSummaryOnGroupNode =
       prevRun?.nodeDataProviderData?.[this.curModelGraph.id]
         ?.showExpandedSummaryOnGroupNode;

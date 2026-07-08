@@ -144,6 +144,21 @@ self.addEventListener('message', (event: Event) => {
       break;
     }
     case WorkerEventType.RELAYOUT_GRAPH_REQ: {
+      const relayoutStartTime = logWorkerStageStart(
+        workerEvent.rendererId,
+        'Relayout graph request',
+        {
+          modelGraphId: workerEvent.modelGraphId,
+          selectedNodeId: workerEvent.selectedNodeId,
+          targetDeepestGroupNodeIdsToExpand:
+            workerEvent.targetDeepestGroupNodeIdsToExpand,
+          nodeDataProviderRunCount: Object.keys(
+            workerEvent.nodeDataProviderRuns,
+          ).length,
+          selectedNodeDataProviderRunId:
+            workerEvent.selectedNodeDataProviderRunId,
+        },
+      );
       const modelGraph = getCachedModelGraph(
         workerEvent.modelGraphId,
         workerEvent.rendererId,
@@ -173,6 +188,15 @@ self.addEventListener('message', (event: Event) => {
         triggerNavigationSync: workerEvent.triggerNavigationSync,
       };
       postMessage(resp);
+      logWorkerStageEnd(
+        workerEvent.rendererId,
+        'Relayout graph request',
+        relayoutStartTime,
+        {
+          modelNodes: modelGraph.nodes.length,
+          rootNodes: modelGraph.rootNodes.length,
+        },
+      );
       break;
     }
     case WorkerEventType.LOCATE_NODE_REQ: {
@@ -466,13 +490,24 @@ function getCachedModelGraph(
   modelGraphId: string,
   rendererId: string,
 ): ModelGraph {
-  const cachedModelGraph =
-    MODEL_GRAPHS_CACHE[getModelGraphKey(modelGraphId, rendererId)];
+  const cacheKey = getModelGraphKey(modelGraphId, rendererId);
+  const cachedModelGraph = MODEL_GRAPHS_CACHE[cacheKey];
   if (cachedModelGraph == null) {
+    console.error('[Model Explorer worker] Cached ModelGraph not found', {
+      modelGraphId,
+      rendererId,
+      cacheKey,
+      availableCacheKeys: Object.keys(MODEL_GRAPHS_CACHE),
+    });
     throw new Error(
       `ModelGraph with id "${modelGraphId}" not found for rendererId "${rendererId}"`,
     );
   }
+  console.info('[Model Explorer worker] Found cached ModelGraph', {
+    modelGraphId,
+    rendererId,
+    cacheKey,
+  });
   return cachedModelGraph;
 }
 
