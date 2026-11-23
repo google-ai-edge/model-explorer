@@ -226,6 +226,7 @@ jobs:
           DIST_FILES=(dist/**/*.whl dist/**/*.tar.gz)
           python3 -m pip install --upgrade twine
           TWINE_PASSWORD="$(gcloud auth print-access-token)"
+          echo "::add-mask::${TWINE_PASSWORD}"
           python3 -m twine upload \
             --repository-url "https://us-python.pkg.dev/oss-exit-gate-prod/model-explorer--pypi/" \
             -u oauth2accesstoken \
