@@ -276,11 +276,21 @@ absl::StatusOr<std::string> ConvertSavedModelToJson(
     tensorflow::MLIRImportOptions import_options;
     import_options.upgrade_legacy = true;
 
-    // Converts SavedModel V1 to MLIR module.
+    // Converts SavedModel V1 to MLIR module without creating a TF Session.
     ABSL_ASSIGN_OR_RETURN(
         module_op,
-        tensorflow::SavedModelSignatureDefsToMlirImport(
+        tensorflow::SavedModelSignatureDefsToMlirImportLite(
             model_path, tags, exported_names, &context, import_options));
+
+    mlir::PassManager pm(&context);
+    pm.addNestedPass<mlir::func::FuncOp>(
+        mlir::tf_executor::CreateTFExecutorGraphPruningPass());
+    pm.addNestedPass<mlir::func::FuncOp>(
+        mlir::CreateExecutorDialectToFunctionalConversionPass());
+    if (mlir::failed(pm.run(*module_op))) {
+      return diag_handler.Combine(absl::InternalError(
+          "Failed to lower TF executor dialect to functional ops: "));
+    }
 
     ABSL_RETURN_IF_ERROR(RunTFShapeInference(*module_op, diag_handler));
   } else {
