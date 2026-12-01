@@ -28,7 +28,8 @@ limitations under the License.
   </webgl-renderer>
 
   @if (showToolBar) {
-    <div class="toolbar" [class.in-popup]="inPopup"
+    <div class="toolbar" role="toolbar" aria-label="Graph controls"
+        [class.in-popup]="inPopup"
         [class.pushed-down]="showSubgraphBreadcrumbs">
       <!-- Search -->
       <ng-container *ngIf="showSearchBar">
@@ -49,10 +50,15 @@ limitations under the License.
 
       <!-- Zoom to fit -->
       <div class="mat-icon-container zoom-fit"
+          role="button"
+          tabindex="0"
+          aria-label="Zoom to fit graph"
           [bubble]="helpZoomToFit"
           [overlaySize]="helpPopupSize"
           [hoverDelayMs]="10"
-          (click)="handleClickZoomFitIcon()">
+          (click)="handleClickZoomFitIcon()"
+          (keydown.enter)="handleClickZoomFitIcon()"
+          (keydown.space)="$event.preventDefault(); $event.stopPropagation(); handleClickZoomFitIcon()">
         <mat-icon class="toolbar-icon">fit_screen</mat-icon>
       </div>
       <div class="vertical-divider"></div>
@@ -69,11 +75,17 @@ limitations under the License.
       <!-- Expand/collapse all -->
       @if (showExpandCollapseAllLayers) {
         <div class="mat-icon-container expand-all"
+            role="button"
+            [attr.tabindex]="disableExpandCollapseAllButton ? -1 : 0"
+            [attr.aria-disabled]="disableExpandCollapseAllButton"
+            aria-label="Expand all layers"
             [bubble]="helpExpandAll"
             [overlaySize]="helpPopupSize"
             [hoverDelayMs]="10"
             [class.disable]="disableExpandCollapseAllButton"
-            (click)="handleClickExpandAllLayers()">
+            (click)="handleClickExpandAllLayers()"
+            (keydown.enter)="handleClickExpandAllLayers()"
+            (keydown.space)="$event.preventDefault(); $event.stopPropagation(); handleClickExpandAllLayers()">
           <mat-icon class="toolbar-icon expand-all">unfold_more_double</mat-icon>
         </div>
         <ng-template #helpExpandAll>
@@ -82,11 +94,17 @@ limitations under the License.
           </div>
         </ng-template>
         <div class="mat-icon-container collapse-all"
+            role="button"
+            [attr.tabindex]="disableExpandCollapseAllButton ? -1 : 0"
+            [attr.aria-disabled]="disableExpandCollapseAllButton"
+            aria-label="Collapse all layers"
             [bubble]="helpCollapseAll"
             [overlaySize]="helpPopupSize"
             [hoverDelayMs]="10"
             [class.disable]="disableExpandCollapseAllButton"
-            (click)="handleClickCollapseAllLayers()">
+            (click)="handleClickCollapseAllLayers()"
+            (keydown.enter)="handleClickCollapseAllLayers()"
+            (keydown.space)="$event.preventDefault(); $event.stopPropagation(); handleClickCollapseAllLayers()">
           <mat-icon class="toolbar-icon collapse-all">unfold_less_double</mat-icon>
         </div>
         <ng-template #helpCollapseAll>
@@ -100,11 +118,16 @@ limitations under the License.
       <!-- Flatten all layers -->
       @if (showFlattenLayers) {
         <div class="mat-icon-container flatten-layers"
+            role="button"
+            tabindex="0"
+            aria-label="Flatten all layers"
             [bubble]="helpFlattenLayers"
             [overlaySize]="helpPopupSize"
             [hoverDelayMs]="10"
             [class.enabled]="flattenAllLayers()"
-            (click)="handleClickFlattenAllLayers()">
+            (click)="handleClickFlattenAllLayers()"
+            (keydown.enter)="handleClickFlattenAllLayers()"
+            (keydown.space)="$event.preventDefault(); $event.stopPropagation(); handleClickFlattenAllLayers()">
           <mat-icon class="toolbar-icon flatten-layers">layers_clear</mat-icon>
         </div>
         <div class="vertical-divider"></div>

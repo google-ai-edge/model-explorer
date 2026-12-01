@@ -16,6 +16,11 @@
  * ==============================================================================
  */
 
+import {Dialog} from '@angular/cdk/dialog';
+import {
+  Overlay,
+  OverlayContainer,
+} from '@angular/cdk/overlay';
 import {CommonModule} from '@angular/common';
 import {
   ChangeDetectionStrategy,
@@ -28,7 +33,23 @@ import {
   output,
   viewChild,
 } from '@angular/core';
+import {MatDialog} from '@angular/material/dialog';
+import {MatSnackBar} from '@angular/material/snack-bar';
+import {
+  ME_HOST_ISOLATED,
+  nonEmptyString,
+  readModelExplorerGlobal,
+} from '../components/visualizer/host_isolation';
 import {ModelGraphVisualizer} from '../components/visualizer/model_graph_visualizer';
+import {
+  FitPaneGraphOptions,
+  FocusNodeOptions,
+  PaneViewport,
+  PaneViewportTarget,
+  SetPaneSelectionOptions,
+  SetPaneViewportOptions,
+} from '../components/visualizer/pane_viewport_types';
+import {ShadowRootOverlayContainer} from '../components/visualizer/shadow_root_overlay_container';
 import {
   GraphCollection,
   ModelExplorerGlobal,
@@ -40,8 +61,7 @@ import {
   VisualizerUiState,
 } from './index';
 
-const MATERIAL_ICONS_CSS =
-  'https://fonts.googleapis.com/icon?family=Material+Icons';
+const loadedIconFontSources = new Set<string>();
 
 declare global {
   interface Window {
@@ -49,8 +69,12 @@ declare global {
   }
 }
 
+type ResolvedStylesheet =
+  | {readonly kind: 'text'; readonly cssText: string}
+  | {readonly kind: 'url'; readonly url: string};
+
 /**
- * A wrapper component for the model explorer visualizer.
+ * A host-isolated Shadow DOM wrapper component for `<model-explorer-visualizer>`.
  */
 @Component({
   selector: 'custom-element-wrapper',
@@ -59,6 +83,17 @@ declare global {
   templateUrl: './wrapper.ng.html',
   styleUrls: ['./wrapper.scss'],
   encapsulation: ViewEncapsulation.ShadowDom,
+  host: {
+    '[attr.data-metheme]': 'theme()',
+  },
+  providers: [
+    {provide: ME_HOST_ISOLATED, useValue: true},
+    {provide: OverlayContainer, useClass: ShadowRootOverlayContainer},
+    Overlay,
+    Dialog,
+    MatDialog,
+    MatSnackBar,
+  ],
 })
 export class Wrapper {
   //////////////////////////////////////////////////////////////////////////////
@@ -95,6 +130,9 @@ export class Wrapper {
    */
   benchmark = input<boolean>(false);
 
+  /** The theme (`'light'` or `'dark'`) applied to this visualizer instance. */
+  theme = input<'light' | 'dark'>('light');
+
   //////////////////////////////////////////////////////////////////////////////
   // Outputs
   //
@@ -117,7 +155,7 @@ export class Wrapper {
    */
   uiStateChanged = output<VisualizerUiState>();
 
-  /** Triggered when the default graph has been processed.  */
+  /** Triggered when the default graph has been processed. */
   modelGraphProcessed = output<ModelGraphProcessedEvent>();
 
   /** Triggered when the selected node is changed. */
@@ -135,21 +173,51 @@ export class Wrapper {
     private readonly el: ElementRef<HTMLElement>,
     private readonly ngZone: NgZone,
   ) {
-    const assetFilesBaseUrl: string =
-      window.modelExplorer.assetFilesBaseUrl ?? 'static_files';
+    // Ignore DOM-clobbered globals and non-string values for options that end
+    // up in asset URLs or `nonce` attributes.
+    const hostGlobal: Record<string, unknown> = readModelExplorerGlobal() ?? {};
+    const globalOptions: ModelExplorerGlobal = {
+      ...hostGlobal,
+      assetFilesBaseUrl: nonEmptyString(hostGlobal['assetFilesBaseUrl']),
+      cspNonce: nonEmptyString(hostGlobal['cspNonce']),
+    };
+    const assetFilesBaseUrl = globalOptions.assetFilesBaseUrl ?? 'static_files';
 
-    // Inject material icons font.
-    this.el.nativeElement.shadowRoot!.appendChild(
-      createStyleElement(MATERIAL_ICONS_CSS),
-    );
-    document.head.appendChild(createStyleElement(MATERIAL_ICONS_CSS));
+    registerMaterialIconsFont(globalOptions, assetFilesBaseUrl);
 
-    // Inject material styles.
-    const stylesCssUrl = `${assetFilesBaseUrl}/styles.css`;
-    this.el.nativeElement.shadowRoot!.appendChild(
-      createStyleElement(stylesCssUrl),
-    );
-    document.head.appendChild(createStyleElement(stylesCssUrl));
+    const hostEl = this.el.nativeElement;
+    const rootNode = hostEl.getRootNode?.();
+    const shadowRoot =
+      hostEl.shadowRoot ??
+      (typeof ShadowRoot !== 'undefined' && rootNode instanceof ShadowRoot
+        ? rootNode
+        : null);
+    if (shadowRoot) {
+      const stylesheet = resolveStylesheet(globalOptions, assetFilesBaseUrl);
+      if (stylesheet.kind === 'text') {
+        const styleEl = document.createElement('style');
+        if (globalOptions.cspNonce) {
+          styleEl.nonce = globalOptions.cspNonce;
+        }
+        styleEl.textContent = stylesheet.cssText;
+        shadowRoot.appendChild(styleEl);
+      } else {
+        const linkEl = createStyleElement(stylesheet.url);
+        if (globalOptions.cspNonce) {
+          linkEl.nonce = globalOptions.cspNonce;
+        }
+        linkEl.addEventListener(
+          'load',
+          () => {
+            this.ngZone.run(() => {
+              this.visualizer()?.refreshTheme();
+            });
+          },
+          {once: true},
+        );
+        shadowRoot.appendChild(linkEl);
+      }
+    }
   }
 
   /**
@@ -160,7 +228,7 @@ export class Wrapper {
    * @param collectionLabel (optional) the label of the collection to search for
    *     the given node. If unset, we will go through all collections in
    *     `graphCollections`.
-   * @param paneIndex the index of the pane (0 or 1) to select the node in.
+   * @param paneIndex the index of the pane to select the node in.
    */
   @Input()
   selectNode = (
@@ -234,6 +302,129 @@ export class Wrapper {
       );
     });
   };
+
+  /** Invalidates cached `--me-*` theme tokens and repaints active WebGL scenes. */
+  @Input()
+  refreshTheme = (): void => {
+    this.ngZone.run(() => {
+      this.visualizer()?.refreshTheme();
+    });
+  };
+
+  /** Reads the active viewport metrics of the given pane, or `null` if unavailable. */
+  @Input()
+  readPaneViewport = (paneIndex = 0): PaneViewport | null => {
+    return this.ngZone.run(
+      () => this.visualizer()?.readPaneViewport(paneIndex) ?? null,
+    );
+  };
+
+  /** Sets the viewport camera center and zoom for the given pane. */
+  @Input()
+  setPaneViewport = (
+    viewport: PaneViewportTarget,
+    paneIndex = 0,
+    options?: SetPaneViewportOptions,
+  ): boolean => {
+    return this.ngZone.run(
+      () =>
+        this.visualizer()?.setPaneViewport(viewport, paneIndex, options) ??
+        false,
+    );
+  };
+
+  /** Zooms and centers the given pane to fit its currently rendered graph. */
+  @Input()
+  fitPaneGraph = (paneIndex = 0, options?: FitPaneGraphOptions): boolean => {
+    return this.ngZone.run(
+      () => this.visualizer()?.fitPaneGraph(paneIndex, options) ?? false,
+    );
+  };
+
+  /** Frames the given rendered node in the pane using clean geometry options. */
+  @Input()
+  focusNodeViewport = (
+    nodeId: string,
+    paneIndex = 0,
+    options?: FocusNodeOptions,
+  ): boolean => {
+    return this.ngZone.run(
+      () =>
+        this.visualizer()?.focusNodeViewport(nodeId, paneIndex, options) ??
+        false,
+    );
+  };
+
+  /** Selects or clears (`''`) a node in the given pane without camera animation. */
+  @Input()
+  setPaneSelection = (
+    nodeId: string,
+    paneIndex = 0,
+    options?: SetPaneSelectionOptions,
+  ): boolean => {
+    return this.ngZone.run(
+      () =>
+        this.visualizer()?.setPaneSelection(nodeId, paneIndex, options) ??
+        false,
+    );
+  };
+
+  /** Overrides the pane background (`#rrggbb`) or resets to theme surface (`null`). */
+  @Input()
+  setPaneBackground = (color: string | null, paneIndex = 0): boolean => {
+    return this.ngZone.run(
+      () => this.visualizer()?.setPaneBackground(color, paneIndex) ?? false,
+    );
+  };
+}
+
+function resolveStylesheet(
+  options: ModelExplorerGlobal,
+  assetFilesBaseUrl: string,
+): ResolvedStylesheet {
+  if (
+    typeof options.stylesCssText === 'string' &&
+    options.stylesCssText !== ''
+  ) {
+    return {kind: 'text', cssText: options.stylesCssText};
+  }
+  return {kind: 'url', url: `${assetFilesBaseUrl}/styles.css`};
+}
+
+interface FontFaceSetWithAdd {
+  add?(font: FontFace): unknown;
+}
+
+function registerMaterialIconsFont(
+  options: ModelExplorerGlobal,
+  assetFilesBaseUrl: string,
+): void {
+  if (options.iconFontUrl === 'none') {
+    return;
+  }
+  if (typeof FontFace === 'undefined' || !document.fonts) {
+    return;
+  }
+  const fontUrl =
+    typeof options.iconFontUrl === 'string' && options.iconFontUrl !== ''
+      ? options.iconFontUrl
+      : `${assetFilesBaseUrl}/material_icon.woff2`;
+  if (loadedIconFontSources.has(fontUrl)) {
+    return;
+  }
+  loadedIconFontSources.add(fontUrl);
+  try {
+    const fontFace = new FontFace(
+      'Model Explorer Material Icons',
+      `url(${JSON.stringify(fontUrl)}) format('woff2')`,
+    );
+    (document.fonts as unknown as FontFaceSetWithAdd).add?.(fontFace);
+    void fontFace.load().catch(() => {
+      // Ignore offline/missing font asset errors when host supplies its own font.
+    });
+  } catch {
+    // Ignore FontFace construction failures under strict CSP or test environments.
+  }
 }
 
 function createStyleElement(url: string): HTMLLinkElement {

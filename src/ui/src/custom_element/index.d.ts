@@ -23,6 +23,14 @@ import {
 } from '../components/visualizer/common/types';
 import {VisualizerConfig} from '../components/visualizer/common/visualizer_config';
 import {VisualizerUiState} from '../components/visualizer/common/visualizer_ui_state';
+import {
+  FitPaneGraphOptions,
+  FocusNodeOptions,
+  PaneViewport,
+  PaneViewportTarget,
+  SetPaneSelectionOptions,
+  SetPaneViewportOptions,
+} from '../components/visualizer/pane_viewport_types';
 
 /** Type for model explorer options exposed to global scope. */
 export declare interface ModelExplorerGlobal {
@@ -37,15 +45,33 @@ export declare interface ModelExplorerGlobal {
   assetFilesBaseUrl?: string;
 
   /**
-   * The base url for the webworker script.
-   *
-   * Don't include the trailing "/".
+   * The url for the layout web worker script.
    *
    * This should typically be a relative/absolute path on the host serving the
    * site, e.g. "/path/to/worker.js". By default, the worker script is served
    * at 'worker.js'.
    */
   workerScriptPath?: string;
+
+  /**
+   * Optional Content-Security-Policy `style-src` nonce forwarded to Angular's
+   * `CSP_NONCE` provider and stamped on inline `<style>` elements injected into
+   * the ShadowRoot. Must be set before loading the Custom Element bundle.
+   */
+  cspNonce?: string;
+
+  /**
+   * Optional URL (or `data:` URI) for the Material Icons `.woff2` font
+   * registered via the `FontFace` API, or `'none'` to skip registration when
+   * the host document already loads Material Icons.
+   */
+  iconFontUrl?: string;
+
+  /**
+   * Optional pre-resolved CSS text injected as a `<style>` element inside the
+   * ShadowRoot instead of fetching `${assetFilesBaseUrl}/styles.css`.
+   */
+  stylesCssText?: string;
 }
 
 // See comments in wrapper.ts for more details.
@@ -54,6 +80,7 @@ export declare interface ModelExplorerVisualizer {
   config?: VisualizerConfig;
   initialUiState?: VisualizerUiState;
   benchmark?: boolean;
+  theme?: 'light' | 'dark';
 
   selectNode: (
     nodeId: string,
@@ -75,6 +102,32 @@ export declare interface ModelExplorerVisualizer {
     paneIndex?: number,
     clearExisting?: boolean,
   ) => void;
+
+  refreshTheme: () => void;
+
+  readPaneViewport: (paneIndex?: number) => PaneViewport | null;
+
+  setPaneViewport: (
+    viewport: PaneViewportTarget,
+    paneIndex?: number,
+    options?: SetPaneViewportOptions,
+  ) => boolean;
+
+  fitPaneGraph: (paneIndex?: number, options?: FitPaneGraphOptions) => boolean;
+
+  focusNodeViewport: (
+    nodeId: string,
+    paneIndex?: number,
+    options?: FocusNodeOptions,
+  ) => boolean;
+
+  setPaneSelection: (
+    nodeId: string,
+    paneIndex?: number,
+    options?: SetPaneSelectionOptions,
+  ) => boolean;
+
+  setPaneBackground: (color: string | null, paneIndex?: number) => boolean;
 }
 
 type WithProperties<P> = {
@@ -96,3 +149,11 @@ export * from '../components/visualizer/common/sync_navigation';
 export * from '../components/visualizer/common/types';
 export * from '../components/visualizer/common/visualizer_config';
 export * from '../components/visualizer/common/visualizer_ui_state';
+export type {
+  FitPaneGraphOptions,
+  FocusNodeOptions,
+  PaneViewport,
+  PaneViewportTarget,
+  SetPaneSelectionOptions,
+  SetPaneViewportOptions,
+} from '../components/visualizer/pane_viewport_types';

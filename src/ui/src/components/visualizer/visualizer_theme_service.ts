@@ -16,9 +16,8 @@
  * ==============================================================================
  */
 
+import {ElementRef, Injectable, inject, signal} from '@angular/core';
 import {AppService} from './app_service';
-
-import {ElementRef, Injectable, inject} from '@angular/core';
 
 /**
  * Color variables that can be used to style the visualizer.
@@ -79,13 +78,28 @@ export enum ColorVariable {
  */
 @Injectable()
 export class VisualizerThemeService {
-  private root!: ElementRef<HTMLElement>;
-  private readonly colorCache: Record<string, string> = {};
+  /** Monotonic counter bumped whenever cached theme colors are invalidated. */
+  readonly themeRevision = signal<number>(0);
+
+  private root?: ElementRef<HTMLElement>;
+  private colorCache: Record<string, string> = {};
 
   private readonly appService = inject(AppService);
 
-  init(root: ElementRef<HTMLElement>) {
+  init(root: ElementRef<HTMLElement>): void {
     this.root = root;
+    this.invalidate();
+  }
+
+  /** Clears cached CSS color values so subsequent reads reflect updated tokens. */
+  invalidate(): void {
+    this.colorCache = {};
+  }
+
+  /** Clears cached theme tokens and signals renderers to repaint. */
+  refreshTheme(): void {
+    this.invalidate();
+    this.themeRevision.update((revision) => revision + 1);
   }
 
   getColor(variable: ColorVariable): string {
@@ -94,11 +108,17 @@ export class VisualizerThemeService {
     if (cachedColor) {
       return cachedColor;
     }
-    const color =
-      window
-        .getComputedStyle(this.root.nativeElement)
-        .getPropertyValue(variable) ?? 'pink';
-    this.colorCache[cacheKey] = color;
-    return color;
+    if (!this.root?.nativeElement) {
+      return 'pink';
+    }
+    const resolved = window
+      .getComputedStyle(this.root.nativeElement)
+      .getPropertyValue(variable)
+      .trim();
+    if (resolved === '') {
+      return 'pink';
+    }
+    this.colorCache[cacheKey] = resolved;
+    return resolved;
   }
 }

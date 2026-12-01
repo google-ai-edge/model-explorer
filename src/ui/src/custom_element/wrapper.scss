@@ -23,7 +23,7 @@
   font-family: Arial, Helvetica, sans-serif;
   line-height: normal;
   letter-spacing: normal;
-  background-color: white;
+  background-color: var(--me-surface-color);
 
   ::ng-deep input,
   ::ng-deep textarea {

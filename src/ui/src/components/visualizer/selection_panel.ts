@@ -92,6 +92,9 @@ export class SelectionPanel {
   handleClickExportSelectedNodes() {
     // Send the selected nodes and the model graph info to the parent window
     // through postMessage.
+    if (!this.appService.shouldPostMessageToParent()) {
+      return;
+    }
     const selectedNodes = this.subgraphSelectionService.selectedNodes();
     const modelGraph = this.appService.getModelGraphFromPane(this.paneId);
     window.parent.postMessage(
@@ -110,7 +113,10 @@ export class SelectionPanel {
   }
 
   get enableExportSelectedNodes(): boolean {
-    return this.appService.config()?.enableExportSelectedNodes === true;
+    return (
+      this.appService.config()?.enableExportSelectedNodes === true &&
+      this.appService.shouldPostMessageToParent()
+    );
   }
 
   get exportSelectedNodesButtonLabel(): string {

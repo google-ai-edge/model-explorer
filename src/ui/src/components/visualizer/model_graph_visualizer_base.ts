@@ -60,8 +60,18 @@ import {
 import {type VisualizerConfig} from './common/visualizer_config';
 import {type VisualizerUiState} from './common/visualizer_ui_state';
 import {WorkerEventType} from './common/worker_events';
+import {ME_HOST_ISOLATED} from './host_isolation';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
 import {NodeStylerService} from './node_styler_service';
+import {PaneViewportService} from './pane_viewport_service';
+import {
+  FitPaneGraphOptions,
+  FocusNodeOptions,
+  PaneViewport,
+  PaneViewportTarget,
+  SetPaneSelectionOptions,
+  SetPaneViewportOptions,
+} from './pane_viewport_types';
 import {SyncNavigationService} from './sync_navigation_service';
 import {ThreejsService} from './threejs_service';
 import {UiStateService} from './ui_state_service';
@@ -149,8 +159,17 @@ export abstract class ModelGraphVisualizerBase
   );
   readonly nodeStylerService = inject(NodeStylerService);
   readonly visualizerThemeService = inject(VisualizerThemeService);
+  readonly paneViewportService = inject(PaneViewportService);
+  private readonly hostIsolated = inject(ME_HOST_ISOLATED);
+  private isActiveInstance = !this.hostIsolated;
+  private windowMessageListenerAttached = false;
+  private initialized = false;
+  private destroyed = false;
 
   private readonly mouseDownHandler = (event: MouseEvent) => {
+    if (!this.appService.shouldPostMessageToParent()) {
+      return;
+    }
     window.parent.postMessage(
       {
         'cmd': 'model-explorer-mousedown',
@@ -159,7 +178,88 @@ export abstract class ModelGraphVisualizerBase
     );
   };
 
+  private readonly activeInstanceListener = (event: Event) => {
+    this.isActiveInstance = event
+      .composedPath()
+      .includes(this.el.nativeElement);
+  };
+
+  private readonly windowMessageHandler = (e: MessageEvent) => {
+    if (
+      this.hostIsolated &&
+      e.source !== window.parent &&
+      e.source !== window
+    ) {
+      return;
+    }
+    const rawData = e.data;
+    if (rawData == null || typeof rawData !== 'object') {
+      return;
+    }
+    const data = rawData as Record<string, unknown>;
+    switch (data['cmd']) {
+      case 'model-explorer-load-node-data-file': {
+        const path = data['path'];
+        if (typeof path === 'string' && path !== '') {
+          this.handleGetNodeDataPathFromPostMessage(path);
+        }
+        break;
+      }
+      case 'model-explorer-select-node-by-output-tensor-name': {
+        const tensorName = data['tensorName'];
+        if (typeof tensorName === 'string' && tensorName !== '') {
+          this.handleSelectNodeByOutputTensorNameFromPostMessage(tensorName);
+        }
+        break;
+      }
+      case 'model-explorer-select-node-by-node-id': {
+        const nodeId = data['nodeId'];
+        if (typeof nodeId === 'string' && nodeId !== '') {
+          this.handleSelectNodeByNodeIdFromPostMessage(nodeId);
+        }
+        break;
+      }
+      case 'model-explorer-load-graph-collections': {
+        const graphJson = data['graphCollections'];
+        const fileName =
+          typeof data['fileName'] === 'string' && data['fileName'] !== ''
+            ? data['fileName']
+            : 'postMessage';
+        if (graphJson) {
+          // tslint:disable-next-line:no-any Matches loadGraphsJson input contract.
+          const result = loadGraphsJson(graphJson as any, fileName);
+          if (result.graphCollections) {
+            this.appService.reset();
+            this.uiStateService.reset();
+            this.appService.addGraphCollections(result.graphCollections);
+            const graphCollections = this.appService.curGraphCollections();
+            if (
+              graphCollections.length > 0 &&
+              graphCollections[0].graphs.length > 0
+            ) {
+              this.appService.selectGraphInCurrentPane(
+                graphCollections[0].graphs[0],
+              );
+            }
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
   constructor() {
+
+    if (this.hostIsolated) {
+      document.addEventListener(
+        'pointerdown',
+        this.activeInstanceListener,
+        true,
+      );
+      document.addEventListener('focusin', this.activeInstanceListener, true);
+    }
 
     effect(() => {
       const curUiState = this.uiStateService.curUiState();
@@ -189,58 +289,18 @@ export abstract class ModelGraphVisualizerBase
 
     effect(() => {
       const curTheme = this.theme();
-      document.body.dataset['metheme'] = curTheme;
+      if (!this.hostIsolated) {
+        document.body.dataset['metheme'] = curTheme;
+      }
       untracked(() => {
         this.appService.theme.update(() => curTheme);
       });
     });
 
-    // Listen to postMessage.
-    window.addEventListener('message', (e) => {
-      const data = e.data;
-      switch (data['cmd']) {
-        case 'model-explorer-load-node-data-file':
-          const path = data['path'];
-          if (path) {
-            this.handleGetNodeDataPathFromPostMessage(path);
-          }
-          break;
-        case 'model-explorer-select-node-by-output-tensor-name':
-          const tensorName = data['tensorName'];
-          if (tensorName) {
-            this.handleSelectNodeByOutputTensorNameFromPostMessage(tensorName);
-          }
-          break;
-        case 'model-explorer-select-node-by-node-id':
-          const nodeId = data['nodeId'];
-          if (nodeId) {
-            this.handleSelectNodeByNodeIdFromPostMessage(nodeId);
-          }
-          break;
-        case 'model-explorer-load-graph-collections': {
-          const graphJson = data['graphCollections'];
-          const fileName = data['fileName'] || 'postMessage';
-          if (graphJson) {
-            const result = loadGraphsJson(graphJson, fileName);
-            if (result.graphCollections) {
-              this.appService.reset();
-              this.uiStateService.reset();
-              this.appService.addGraphCollections(result.graphCollections);
-              const graphCollections = this.appService.curGraphCollections();
-              if (
-                graphCollections.length > 0 &&
-                graphCollections[0].graphs.length > 0
-              ) {
-                this.appService.selectGraphInCurrentPane(
-                  graphCollections[0].graphs[0],
-                );
-              }
-            }
-          }
-          break;
-        }
-        default:
-          break;
+    effect(() => {
+      this.appService.config();
+      if (this.initialized && !this.destroyed) {
+        this.syncWindowMessageListener();
       }
     });
 
@@ -259,12 +319,14 @@ export abstract class ModelGraphVisualizerBase
     this.initThreejs();
 
     // Data and functions needed for testing.
-    // tslint:disable-next-line:no-any Allow arbitrary types.
-    const windowAny = window as any;
-    if (windowAny[GLOBAL_KEY] == null) {
-      windowAny[GLOBAL_KEY] = {
-        renderers: {},
-      };
+    if (!this.hostIsolated) {
+      // tslint:disable-next-line:no-any Allow arbitrary types.
+      const windowAny = window as any;
+      if (windowAny[GLOBAL_KEY] == null) {
+        windowAny[GLOBAL_KEY] = {
+          renderers: {},
+        };
+      }
     }
   }
 
@@ -284,13 +346,29 @@ export abstract class ModelGraphVisualizerBase
   }
 
   ngOnDestroy() {
+    this.destroyed = true;
+    if (this.hostIsolated) {
+      document.removeEventListener(
+        'pointerdown',
+        this.activeInstanceListener,
+        true,
+      );
+      document.removeEventListener(
+        'focusin',
+        this.activeInstanceListener,
+        true,
+      );
+    }
     this.cleanUp();
   }
 
   @HostListener('document:keydown', ['$event'])
   handleKeyboardEvent(event: KeyboardEvent) {
+    if (this.hostIsolated && !this.isActiveInstance) {
+      return;
+    }
     // Press "SPACE" to zoom-to-fit the currently selected renderer.
-    if (event.key === ' ') {
+    if (event.key === ' ' && !event.defaultPrevented) {
       if (!inInputElement()) {
         this.appService.spaceKeyToZoomFitClicked.next({});
       }
@@ -640,10 +718,72 @@ export abstract class ModelGraphVisualizerBase
 
   setVisualizerConfig(config: VisualizerConfig) {
     this.appService.config.set(config);
+    if (this.initialized && !this.destroyed) {
+      this.syncWindowMessageListener();
+    }
   }
 
   forceRerenderGraphs() {
     this.appService.reRenderTrigger.next({});
+  }
+
+  /** Invalidates cached `--me-*` theme tokens and repaints active renderers. */
+  refreshTheme(): void {
+    this.visualizerThemeService.refreshTheme();
+  }
+
+  /** Reads the active viewport state for the given pane index. */
+  readPaneViewport(paneIndex = 0): PaneViewport | null {
+    return this.paneViewportService.readPaneViewport(paneIndex);
+  }
+
+  /** Sets the viewport center and zoom for the given pane index. */
+  setPaneViewport(
+    viewport: PaneViewportTarget,
+    paneIndex = 0,
+    options?: SetPaneViewportOptions,
+  ): boolean {
+    return this.paneViewportService.setPaneViewport(
+      viewport,
+      paneIndex,
+      options,
+    );
+  }
+
+  /** Zooms and centers the given pane to fit its currently rendered graph. */
+  fitPaneGraph(paneIndex = 0, options?: FitPaneGraphOptions): boolean {
+    return this.paneViewportService.fitPaneGraph(paneIndex, options);
+  }
+
+  /** Frames the given rendered node in the pane using geometry options. */
+  focusNodeViewport(
+    nodeId: string,
+    paneIndex = 0,
+    options?: FocusNodeOptions,
+  ): boolean {
+    return this.paneViewportService.focusNodeViewport(
+      nodeId,
+      paneIndex,
+      options,
+    );
+  }
+
+  /** Selects or clears (`''`) a node in the given pane without camera pan. */
+  setPaneSelection(
+    nodeId: string,
+    paneIndex = 0,
+    options?: SetPaneSelectionOptions,
+  ): boolean {
+    return this.paneViewportService.setPaneSelection(
+      nodeId,
+      paneIndex,
+      options,
+    );
+  }
+
+  /** Overrides the pane WebGL background color (`#rrggbb`) or resets (`null`). */
+  setPaneBackground(color: string | null, paneIndex = 0): boolean {
+    return this.paneViewportService.setPaneBackground(color, paneIndex);
   }
 
   get hasNoGraphs(): boolean {
@@ -775,6 +915,21 @@ export abstract class ModelGraphVisualizerBase
       this.mouseDownHandler,
       true,
     );
+    this.initialized = true;
+    this.syncWindowMessageListener();
+  }
+
+  private syncWindowMessageListener(): void {
+    const shouldListen =
+      !this.hostIsolated ||
+      this.appService.config()?.enablePostMessageApi === true;
+    if (shouldListen && !this.windowMessageListenerAttached) {
+      window.addEventListener('message', this.windowMessageHandler);
+      this.windowMessageListenerAttached = true;
+    } else if (!shouldListen && this.windowMessageListenerAttached) {
+      window.removeEventListener('message', this.windowMessageHandler);
+      this.windowMessageListenerAttached = false;
+    }
   }
 
   protected findGraphFromCollections(
@@ -852,12 +1007,14 @@ export abstract class ModelGraphVisualizerBase
 
     // Signal to parent frames that the visualizer is ready to receive
     // graph collections via postMessage.
-    window.parent.postMessage(
-      {
-        'cmd': 'model-explorer-ready',
-      },
-      '*',
-    );
+    if (this.appService.shouldPostMessageToParent()) {
+      window.parent.postMessage(
+        {
+          'cmd': 'model-explorer-ready',
+        },
+        '*',
+      );
+    }
 
     this.ready = true;
     this.changeDetectorRef.markForCheck();
@@ -869,5 +1026,9 @@ export abstract class ModelGraphVisualizerBase
       this.mouseDownHandler,
       true,
     );
+    if (this.windowMessageListenerAttached) {
+      window.removeEventListener('message', this.windowMessageHandler);
+      this.windowMessageListenerAttached = false;
+    }
   }
 }

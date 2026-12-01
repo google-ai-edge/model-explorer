@@ -114,9 +114,11 @@ import {
   WorkerEventType,
 } from './common/worker_events';
 import {DragArea} from './drag_area';
+import {ME_HOST_ISOLATED} from './host_isolation';
 import {genIoTreeData, IoTree} from './io_tree';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
 import {NodeStylerService} from './node_styler_service';
+import {PaneRendererRegistry} from './pane_renderer_registry';
 import {SplitPaneService} from './split_pane_service';
 import {SubgraphSelectionService} from './subgraph_selection_service';
 import {SvgTextRendererService} from './svg_text_renderer_service';
@@ -272,6 +274,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   readonly appService: AppService = inject(AppService);
   private readonly threejsService: ThreejsService = inject(ThreejsService);
   readonly visualizerThemeService = inject(VisualizerThemeService);
+  private readonly hostIsolated = inject(ME_HOST_ISOLATED);
+  private readonly paneRendererRegistry = inject(PaneRendererRegistry);
+  private lastAppliedTheme?: string;
+  private lastAppliedThemeRevision?: number;
+  private readonly mouseMoveListener = (e: MouseEvent) => {
+    this.handleMouseMove(e);
+  };
 
   readonly GROUP_NODE_BG_COLORS: ColorVariable[] = [
     ColorVariable.GROUP_NODE_BG_COLOR1,
@@ -880,17 +889,33 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       });
     });
 
-    // Re-render when theme changes.
+    // Re-render when theme or CSS theme tokens change.
     effect(() => {
-      this.appService.theme();
+      const theme = this.appService.theme();
+      const themeRevision = this.visualizerThemeService.themeRevision();
 
-      // Skip first change.
+      // Snapshot initial theme and revision on first run; only re-render on
+      // subsequent changes once the renderer is initialized.
       if (this.firstThemeUpdate) {
         this.firstThemeUpdate = false;
+        this.lastAppliedTheme = theme;
+        this.lastAppliedThemeRevision = themeRevision;
         return;
       }
+      if (
+        theme === this.lastAppliedTheme &&
+        themeRevision === this.lastAppliedThemeRevision
+      ) {
+        return;
+      }
+      this.lastAppliedTheme = theme;
+      this.lastAppliedThemeRevision = themeRevision;
 
       untracked(() => {
+        if (!this.curModelGraph || !this.webglRendererThreejsService.camera) {
+          return;
+        }
+        this.savedUpdateNodeBgWhenFarProgress = -1;
         this.renderAll();
       });
     });
@@ -929,9 +954,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
 
     // Run outside Angular to not trigger change detection.
     this.ngZone.runOutsideAngular(() => {
-      this.canvas.nativeElement.addEventListener('mousemove', (e) => {
-        this.handleMouseMove(e);
-      });
+      this.canvas.nativeElement.addEventListener(
+        'mousemove',
+        this.mouseMoveListener,
+      );
     });
 
     const initialUiState = this.appService.curInitialUiState();
@@ -1054,14 +1080,20 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       }
     }
 
-    // Store the renderer to global for testing purpose.
-    // tslint:disable-next-line:no-any Allow arbitrary types.
-    const windowAny = window as any;
-    if (windowAny[GLOBAL_KEY]?.renderers != null) {
-      const paneIndex = this.inPopup
-        ? -1
-        : this.appService.getPaneIndexById(this.paneId);
-      windowAny[GLOBAL_KEY].renderers[paneIndex] = this;
+    if (!this.inPopup) {
+      this.paneRendererRegistry.register(this.paneId, this);
+    }
+
+    // Store the renderer to global for testing purpose when not host-isolated.
+    if (!this.hostIsolated) {
+      // tslint:disable-next-line:no-any Allow arbitrary types.
+      const windowAny = window as any;
+      if (windowAny[GLOBAL_KEY]?.renderers != null) {
+        const paneIndex = this.inPopup
+          ? -1
+          : this.appService.getPaneIndexById(this.paneId);
+        windowAny[GLOBAL_KEY].renderers[paneIndex] = this;
+      }
     }
 
     if (this.benchmark) {
@@ -1076,6 +1108,25 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy() {
+    if (!this.inPopup) {
+      this.paneRendererRegistry.unregister(this.paneId, this);
+    }
+    this.canvas?.nativeElement?.removeEventListener(
+      'mousemove',
+      this.mouseMoveListener,
+    );
+    if (!this.hostIsolated) {
+      // tslint:disable-next-line:no-any Allow arbitrary types.
+      const windowAny = window as any;
+      const renderers = windowAny[GLOBAL_KEY]?.renderers;
+      if (renderers != null) {
+        for (const key of Object.keys(renderers)) {
+          if (renderers[key] === this) {
+            delete renderers[key];
+          }
+        }
+      }
+    }
     this.workerService.worker.removeEventListener(
       'message',
       this.messageEventListener,

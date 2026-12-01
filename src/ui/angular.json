@@ -120,6 +120,10 @@
               {
                 "glob": "**/icons_*",
                 "input": "public"
+              },
+              {
+                "glob": "**/material_icon.woff2",
+                "input": "public"
               }
             ],
             "styles": [

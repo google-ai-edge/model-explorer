@@ -16,7 +16,48 @@
  * ==============================================================================
  */
 
-@use '../theme/theme';
+@use '@angular/cdk';
+@use '../theme/theme' with (
+  $emit-body-rules: false
+);
+
+:host {
+  display: block;
+  @include theme.body-typography;
+}
+
+:host([data-metheme='light']) {
+  @include theme.light-mode;
+}
+
+:host([data-metheme='dark']) {
+  @include theme.dark-mode;
+}
+
+.material-icons {
+  font-family: 'Model Explorer Material Icons', 'Material Icons';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 24px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  font-feature-settings: 'liga';
+  -webkit-font-feature-settings: 'liga';
+  -webkit-font-smoothing: antialiased;
+}
+
+// Emit Angular CDK overlay structural rules inside the ShadowRoot stylesheet
+// so ShadowRootOverlayContainer never injects global styles into `document.head`.
+@include cdk.overlay();
+
+.cdk-visually-hidden {
+  @include cdk.a11y-visually-hidden();
+}
 
 .cdk-overlay-container {
   font-family: Arial, Helvetica, sans-serif;

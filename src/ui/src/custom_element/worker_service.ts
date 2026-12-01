@@ -18,12 +18,6 @@
 
 import {Injectable, OnDestroy} from '@angular/core';
 
-declare interface GlobalWithWorkerScriptPath {
-  readonly modelExplorer?: {
-    readonly workerScriptPath?: string;
-  };
-}
-
 /**
  * Service managing the layout Web Worker for the custom element bundle.
  */
@@ -52,13 +46,8 @@ export class WorkerService implements OnDestroy {
   init(_onPortal: boolean): void {
     this.disposeWorker();
 
-    const workerScriptPath = (globalThis as GlobalWithWorkerScriptPath)
-      .modelExplorer?.workerScriptPath;
-    const workerScriptUrl =
-      workerScriptPath != null && workerScriptPath !== ''
-        ? workerScriptPath
-        : 'worker.js';
-    this.currentWorker = new Worker(workerScriptUrl);
+    const workerScriptPath = readWorkerScriptPath();
+    this.currentWorker = new Worker(workerScriptPath ?? 'worker.js');
   }
 
   ngOnDestroy(): void {
@@ -69,4 +58,30 @@ export class WorkerService implements OnDestroy {
     this.currentWorker?.terminate();
     this.currentWorker = undefined;
   }
+}
+
+/**
+ * Returns `window.modelExplorer.workerScriptPath` when the options global is a
+ * plain object (not a DOM-clobbered element or `HTMLCollection`) and the path
+ * is a non-empty string.
+ *
+ * Mirrors `readModelExplorerGlobal()` in `host_isolation.ts`. This file has no
+ * relative imports because `fileReplacements` swaps it in at
+ * `src/components/visualizer/worker_service.ts`, where relative paths resolve
+ * differently.
+ */
+function readWorkerScriptPath(): string | undefined {
+  const options: unknown = (globalThis as {modelExplorer?: unknown})
+    .modelExplorer;
+  if (options == null || typeof options !== 'object') {
+    return undefined;
+  }
+  const prototype: unknown = Object.getPrototypeOf(options);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return undefined;
+  }
+  const path: unknown = (options as Record<string, unknown>)[
+    'workerScriptPath'
+  ];
+  return typeof path === 'string' && path !== '' ? path : undefined;
 }

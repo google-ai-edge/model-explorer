@@ -16,20 +16,43 @@
  * ==============================================================================
  */
 
-import {ApplicationRef, provideZoneChangeDetection} from '@angular/core';
+import {
+  APP_ID,
+  ApplicationRef,
+  CSP_NONCE,
+  EnvironmentProviders,
+  Provider,
+  provideZoneChangeDetection,
+} from '@angular/core';
 import {createCustomElement} from '@angular/elements';
 import {createApplication} from '@angular/platform-browser';
 import 'zone.js';
 
 import {provideAnimations} from '@angular/platform-browser/animations';
+import {
+  nonEmptyString,
+  readModelExplorerGlobal,
+} from '../components/visualizer/host_isolation';
+import {provideShadowOnlySharedStylesHost} from '../components/visualizer/shadow_only_shared_styles_host';
 import {Wrapper} from './wrapper';
 
 const MODEL_EXPLORER_VISUALIZER_TAG = 'model-explorer-visualizer';
 
+const cspNonce = nonEmptyString(readModelExplorerGlobal()?.['cspNonce']);
+const providers: Array<Provider | EnvironmentProviders> = [
+  provideZoneChangeDetection(),
+  provideAnimations(),
+  {provide: APP_ID, useValue: 'model-explorer'},
+  ...provideShadowOnlySharedStylesHost(),
+];
+if (cspNonce !== undefined) {
+  providers.push({provide: CSP_NONCE, useValue: cspNonce});
+}
+
 // Create the wrapper element and register it as a custom element with the
 // browser.
 createApplication({
-  providers: [provideZoneChangeDetection(), provideAnimations()],
+  providers,
 }).then((appRef: ApplicationRef) => {
   if (!customElements.get(MODEL_EXPLORER_VISUALIZER_TAG)) {
     const constructor = createCustomElement(Wrapper, {
@@ -43,8 +66,11 @@ createApplication({
   }
 });
 
-// Preserve host options configured before the bundle loads.
-(globalThis as {modelExplorer?: unknown}).modelExplorer ??= {};
+// Preserve host options configured before the bundle loads, but replace a
+// DOM-clobbered value (an element or `HTMLCollection`) with an empty object.
+if (readModelExplorerGlobal() === undefined) {
+  (globalThis as {modelExplorer?: unknown}).modelExplorer = {};
+}
 
 // Re-export all the common types used by the visualizer.
 //

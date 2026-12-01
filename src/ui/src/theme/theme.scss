@@ -133,8 +133,16 @@ $dark-theme: mat.m2-define-dark-theme(
 // See go/mat-typography-hierarchy-classes for a list of the emitted classes.
 @include mat.typography-hierarchy($typography-config);
 
-body {
+$emit-body-rules: true !default;
+
+@mixin body-typography {
   @include mat.m2-typography-level($typography-config, body-1);
+}
+
+@if $emit-body-rules {
+  body {
+    @include body-typography;
+  }
 }
 
 @mixin apply-color($theme) {
@@ -183,20 +191,22 @@ body {
   @include colors.dark-colors;
 }
 
-body[data-metheme='light'] {
-  @include light-mode;
-}
-
-body[data-metheme='dark'] {
-  @include dark-mode;
-}
-
-body:not([data-metheme]) {
-  @media (prefers-color-scheme: light) {
+@if $emit-body-rules {
+  body[data-metheme='light'] {
     @include light-mode;
   }
 
-  @media (prefers-color-scheme: dark) {
+  body[data-metheme='dark'] {
     @include dark-mode;
+  }
+
+  body:not([data-metheme]) {
+    @media (prefers-color-scheme: light) {
+      @include light-mode;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      @include dark-mode;
+    }
   }
 }

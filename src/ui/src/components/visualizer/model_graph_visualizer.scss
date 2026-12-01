@@ -22,7 +22,6 @@
 //
 // Needs to match the theme variables in theme.scss.
 :host[data-metheme='light'],
-::ng-deep body,
 ::ng-deep body[data-metheme='light'] {
   color-scheme: light;
 

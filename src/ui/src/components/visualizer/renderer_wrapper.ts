@@ -118,6 +118,9 @@ export class RendererWrapper {
   }
 
   handleClickExpandAllLayers() {
+    if (this.disableExpandCollapseAllButton) {
+      return;
+    }
     this.appService.expandOrCollapseAllGraphLayersClicked.next({
       expandOrCollapse: true,
       rendererId: this.rendererId,
@@ -125,6 +128,9 @@ export class RendererWrapper {
   }
 
   handleClickCollapseAllLayers() {
+    if (this.disableExpandCollapseAllButton) {
+      return;
+    }
     this.appService.expandOrCollapseAllGraphLayersClicked.next({
       expandOrCollapse: false,
       rendererId: this.rendererId,

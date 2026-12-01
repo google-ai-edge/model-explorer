@@ -287,4 +287,11 @@ export declare interface VisualizerConfig {
 
   /** The scale of the highlighted edges' arrowheads. Default 1. */
   highlightedEdgeArrowScale?: number;
+
+  /**
+   * Whether to opt in to the legacy `window.postMessage` protocol when running
+   * inside a host-isolated container such as `<model-explorer-visualizer>`.
+   * Defaults to `false` in host-isolated mode.
+   */
+  enablePostMessageApi?: boolean;
 }

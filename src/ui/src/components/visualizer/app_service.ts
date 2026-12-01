@@ -61,6 +61,7 @@ import {
   WorkerEvent,
   WorkerEventType,
 } from './common/worker_events';
+import {ME_HOST_ISOLATED} from './host_isolation';
 import {UiStateService} from './ui_state_service';
 import {WorkerService} from './worker_service';
 
@@ -145,6 +146,8 @@ export class AppService {
   private readonly localStorageService = inject(
     LOCAL_STORAGE_SERVICE_INJECTION_TOKEN,
   );
+  private readonly hostIsolated = inject(ME_HOST_ISOLATED);
+  private workerInitialized = false;
 
   constructor(
     private readonly uiStateService: UiStateService,
@@ -507,7 +510,7 @@ export class AppService {
 
     // Post message to parent.
     const modelGraph = this.getPaneById(paneId)?.modelGraph;
-    if (modelGraph) {
+    if (modelGraph && this.shouldPostMessageToParent()) {
       const nodeId = info?.nodeId || '';
       const node = modelGraph.nodesById[nodeId];
       if (node && isOpNode(node) && window.parent) {
@@ -1113,7 +1116,20 @@ export class AppService {
     this.init();
   }
 
+  shouldPostMessageToParent(): boolean {
+    if (!this.hostIsolated) {
+      return true;
+    }
+    return (
+      window.parent !== window && this.config()?.enablePostMessageApi === true
+    );
+  }
+
   setupWorker() {
+    if (this.workerInitialized) {
+      return;
+    }
+    this.workerInitialized = true;
     this.workerService.init(this.onPortal);
     this.workerService.worker.addEventListener('message', (event) => {
       const workerEvent = event.data as WorkerEvent;

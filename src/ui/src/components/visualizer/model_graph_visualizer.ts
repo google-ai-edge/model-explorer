@@ -27,6 +27,8 @@ import {LocalStorageService} from './local_storage_service';
 import {ModelGraphVisualizerBase} from './model_graph_visualizer_base';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
 import {NodeStylerService} from './node_styler_service';
+import {PaneRendererRegistry} from './pane_renderer_registry';
+import {PaneViewportService} from './pane_viewport_service';
 import {SplitPanesContainer} from './split_panes_container';
 import {SyncNavigationService} from './sync_navigation_service';
 import {TitleBar} from './title_bar';
@@ -54,6 +56,8 @@ import {WorkerService} from './worker_service';
     AppService,
     NodeDataProviderExtensionService,
     NodeStylerService,
+    PaneRendererRegistry,
+    PaneViewportService,
     SyncNavigationService,
     UiStateService,
     VisualizerThemeService,

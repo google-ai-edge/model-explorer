@@ -57,6 +57,8 @@ export class WebglRendererThreejsService {
   private fpsStartTime = -1;
   private frames = 0;
   private config?: VisualizerConfig;
+  private resizeObserver?: ResizeObserver;
+  private customBackgroundColor: string | null = null;
 
   init(webglRenderer: WebglRenderer, config?: VisualizerConfig) {
     this.webglRenderer = webglRenderer;
@@ -280,13 +282,14 @@ export class WebglRendererThreejsService {
     this.render();
 
     // Resize renderer to match the canvas size when resized.
-    const observer = new ResizeObserver(() => {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = new ResizeObserver(() => {
       // Wrap in RAF for smoothness.
       requestAnimationFrame(() => {
         this.resizeRendererToDisplaySize();
       });
     });
-    observer.observe(this.webglRenderer.container.nativeElement);
+    this.resizeObserver.observe(this.webglRenderer.container.nativeElement);
 
     this.raycaster = new THREE.Raycaster();
     this.raycaster.params.Points!.threshold = 5.5;
@@ -335,8 +338,37 @@ export class WebglRendererThreejsService {
     return texture;
   }
 
+  /**
+   * Overrides the scene background with a `#rrggbb` color, or clears the
+   * override when `color` is `null` so the theme surface color is used.
+   */
+  setCustomBackgroundColor(color: string | null): boolean {
+    if (color !== null && !/^#[0-9a-f]{6}$/i.test(color)) {
+      return false;
+    }
+    this.customBackgroundColor = color;
+    if (this.scene) {
+      this.updateSceneBackground();
+      this.render();
+    }
+    return true;
+  }
+
+  getTranslate(): {x: number; y: number} {
+    return {x: this.curTranslateX, y: this.curTranslateY};
+  }
+
+  interruptZoom(): void {
+    if (!this.webglRenderer?.container) {
+      return;
+    }
+    d3.select(this.webglRenderer.container.nativeElement).interrupt();
+  }
+
   updateSceneBackground() {
-    if (this.config?.enableBackgroundTexture) {
+    if (this.customBackgroundColor !== null) {
+      this.scene.background = new THREE.Color(this.customBackgroundColor);
+    } else if (this.config?.enableBackgroundTexture) {
       this.scene.background = this.getTextureBackground();
     } else {
       this.scene.background = new THREE.Color(
@@ -439,6 +471,12 @@ export class WebglRendererThreejsService {
   }
 
   dispose() {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+    if (this.resizeTimeoutRef >= 0) {
+      window.clearTimeout(this.resizeTimeoutRef);
+      this.resizeTimeoutRef = -1;
+    }
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer.forceContextLoss();
@@ -835,7 +873,7 @@ export class WebglRendererThreejsService {
     }
   }
 
-  private centerViewAt(
+  centerViewAt(
     centerX: number,
     centerY: number,
     scale: number,
