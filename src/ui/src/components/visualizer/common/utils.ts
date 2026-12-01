@@ -37,6 +37,7 @@ import {
 } from './model_graph';
 import {
   FieldLabel,
+  IncomingEdge,
   KeyValueList,
   KeyValuePairs,
   LayoutDirection,
@@ -1437,4 +1438,136 @@ export function getLayoutMarginTop(
   }
   const nodeLabelYPadding = getNodeLabelYPadding(node, config);
   return nodeLabelYPadding + nodeLabelHeight + extraHeight + 16;
+}
+
+const BARE_DIMS_SHAPE_REGEX = /^(\[[\d\s,?x×*-]*\]|[\d\s,?x×*-]*)$/i;
+
+/** Normalized metadata for an op node output tensor. */
+export interface ResolvedOutputTensorMetadata {
+  readonly name: string;
+  readonly shapeText: string;
+  readonly displayLabel: string;
+  readonly tensorIndex?: string;
+}
+
+/**
+ * Resolves normalized name, shape, and display label for an op output tensor.
+ *
+ * Preserves `processMetadataList()`'s `'tensor_shape' -> 'shape'` behavior for
+ * existing callers while handling raw `'tensor_shape'`, HLO
+ * `'shape_with_layout'`, TFJS `'dtype'`, and edge-level `'stream_name'`.
+ */
+export function resolveOutputTensorMetadata(
+  opNode: OpNode,
+  outputId: string,
+  incomingEdge?: Pick<IncomingEdge, 'metadata'>,
+): ResolvedOutputTensorMetadata {
+  // Own-property check so ids like 'constructor' never resolve to inherited
+  // `Object.prototype` members (whose `.name` would leak into the label).
+  const outputsMetadata = opNode.outputsMetadata;
+  const attrs: KeyValuePairs =
+    outputsMetadata != null &&
+    Object.prototype.hasOwnProperty.call(outputsMetadata, outputId)
+      ? (outputsMetadata[outputId] ?? {})
+      : {};
+  const edgeMetadata: KeyValuePairs = incomingEdge?.metadata ?? {};
+
+  const name = firstNonEmpty(
+    attrs['tensor_name'],
+    attrs['name'],
+    edgeMetadata['stream_name'],
+  );
+
+  const rawShape = firstNonEmpty(
+    attrs['shape'],
+    attrs['tensor_shape'],
+    attrs['shape_with_layout'],
+  );
+  const dtype = attrs['dtype'] ?? '';
+  let shapeText = rawShape;
+  if (shapeText === '' && dtype !== '') {
+    shapeText = dtype;
+  } else if (
+    shapeText !== '' &&
+    dtype !== '' &&
+    BARE_DIMS_SHAPE_REGEX.test(shapeText)
+  ) {
+    shapeText =
+      shapeText.startsWith('[') && shapeText.endsWith(']')
+        ? `${dtype}${shapeText}`
+        : `${dtype}[${shapeText}]`;
+  }
+
+  const tensorIndex = attrs['tensor_index'];
+  let displayLabel: string;
+  if (tensorIndex != null && tensorIndex !== '') {
+    displayLabel = `t${tensorIndex}`;
+  } else {
+    const scopes = name.split('/').filter((part) => part !== '');
+    if (scopes.length > 0) {
+      displayLabel = scopes.slice(-2).join('/');
+    } else {
+      displayLabel = `${opNode.id}:${outputId}`;
+    }
+  }
+
+  return {
+    name,
+    shapeText,
+    displayLabel,
+    ...(tensorIndex != null && tensorIndex !== '' ? {tensorIndex} : {}),
+  };
+}
+
+/**
+ * Returns the output IDs of `node` that qualify as true unconsumed Terminal
+ * Outputs.
+ *
+ * Excludes hidden producer nodes (`hideInLayout`), synthetic output sinks
+ * (`label === 'GraphOutputs'` or `id === 'boundary:outputs'`), and any output
+ * referenced by an outgoing edge to an existing node in `modelGraph.nodesById`
+ * (including consumers hidden via `hideInLayout` or nested inside collapsed
+ * layers, so hiding a downstream node hides its edge instead of rendering a
+ * false dangling terminal output).
+ */
+export function getTerminalOutputIds(
+  node: OpNode,
+  modelGraph: ModelGraph,
+): string[] {
+  if (
+    node.hideInLayout ||
+    node.label === 'GraphOutputs' ||
+    node.id === 'boundary:outputs'
+  ) {
+    return [];
+  }
+  const outputIds = Object.keys(node.outputsMetadata ?? {});
+  if (outputIds.length === 0) {
+    return [];
+  }
+
+  const consumedOutputIds = new Set<string>();
+  for (const edge of node.outgoingEdges ?? []) {
+    if (
+      edge.targetNodeId !== '' &&
+      Object.prototype.hasOwnProperty.call(
+        modelGraph.nodesById,
+        edge.targetNodeId,
+      ) &&
+      modelGraph.nodesById[edge.targetNodeId] != null
+    ) {
+      consumedOutputIds.add(edge.sourceNodeOutputId);
+    }
+  }
+
+  return outputIds.filter((outputId) => !consumedOutputIds.has(outputId));
+}
+
+function firstNonEmpty(...values: Array<string | undefined>): string {
+  for (const value of values) {
+    if (value != null && value !== '') {
+      return value;
+    }
+  }
+  return '';
 }

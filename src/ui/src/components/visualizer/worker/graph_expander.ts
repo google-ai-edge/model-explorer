@@ -60,6 +60,7 @@ export class GraphExpander {
     private readonly selectedNodeDataProviderRunId: string | undefined,
     private readonly testMode = false,
     private readonly config?: VisualizerConfig,
+    private readonly edgeTensorMode = false,
   ) {}
 
   /** Expands the given group node to show its child nodes. */
@@ -85,15 +86,7 @@ export class GraphExpander {
       curGroupNode.expanded = true;
 
       // Layout children.
-      const layout = new GraphLayout(
-        this.modelGraph,
-        this.dagre,
-        this.showOnNodeItemTypes,
-        this.nodeDataProviderRuns,
-        this.selectedNodeDataProviderRunId,
-        this.testMode,
-        this.config,
-      );
+      const layout = this.createGraphLayout();
       const rect = layout.layout(curGroupNodeId);
       if (this.testMode) {
         this.dagreGraphs.push(layout.dagreGraph);
@@ -110,15 +103,7 @@ export class GraphExpander {
     }
 
     // Layout the root level nodes.
-    const layout = new GraphLayout(
-      this.modelGraph,
-      this.dagre,
-      this.showOnNodeItemTypes,
-      this.nodeDataProviderRuns,
-      this.selectedNodeDataProviderRunId,
-      this.testMode,
-      this.config,
-    );
+    const layout = this.createGraphLayout();
     layout.layout();
     if (this.testMode) {
       this.dagreGraphs.push(layout.dagreGraph);
@@ -167,15 +152,7 @@ export class GraphExpander {
       groupNode.expanded = true;
 
       // Layout children.
-      const layout = new GraphLayout(
-        this.modelGraph,
-        this.dagre,
-        this.showOnNodeItemTypes,
-        this.nodeDataProviderRuns,
-        this.selectedNodeDataProviderRunId,
-        this.testMode,
-        this.config,
-      );
+      const layout = this.createGraphLayout();
       const rect = layout.layout(groupNodeId);
       if (this.testMode) {
         this.dagreGraphs.push(layout.dagreGraph);
@@ -189,15 +166,7 @@ export class GraphExpander {
     }
 
     // Layout the root level nodes.
-    const layout = new GraphLayout(
-      this.modelGraph,
-      this.dagre,
-      this.showOnNodeItemTypes,
-      this.nodeDataProviderRuns,
-      this.selectedNodeDataProviderRunId,
-      this.testMode,
-      this.config,
-    );
+    const layout = this.createGraphLayout();
     layout.layout();
     if (this.testMode) {
       this.dagreGraphs.push(layout.dagreGraph);
@@ -282,15 +251,7 @@ export class GraphExpander {
       }
 
       // Layout.
-      const layout = new GraphLayout(
-        this.modelGraph,
-        this.dagre,
-        this.showOnNodeItemTypes,
-        this.nodeDataProviderRuns,
-        this.selectedNodeDataProviderRunId,
-        this.testMode,
-        this.config,
-      );
+      const layout = this.createGraphLayout();
       const rect = layout.layout(curGroupNodeId);
       if (this.testMode) {
         this.dagreGraphs.push(layout.dagreGraph);
@@ -307,15 +268,7 @@ export class GraphExpander {
     }
 
     // Layout the root level nodes.
-    const layout = new GraphLayout(
-      this.modelGraph,
-      this.dagre,
-      this.showOnNodeItemTypes,
-      this.nodeDataProviderRuns,
-      this.selectedNodeDataProviderRunId,
-      this.testMode,
-      this.config,
-    );
+    const layout = this.createGraphLayout();
     layout.layout();
     if (this.testMode) {
       this.dagreGraphs.push(layout.dagreGraph);
@@ -369,15 +322,7 @@ export class GraphExpander {
     if (curTargetDeepestGroupNodeIdsToExpand.length > 0) {
       this.expandFromDeepestGroupNodes(curTargetDeepestGroupNodeIdsToExpand);
     } else {
-      const layout = new GraphLayout(
-        this.modelGraph,
-        this.dagre,
-        this.showOnNodeItemTypes,
-        this.nodeDataProviderRuns,
-        this.selectedNodeDataProviderRunId,
-        this.testMode,
-        this.config,
-      );
+      const layout = this.createGraphLayout();
       layout.layout();
     }
 
@@ -410,15 +355,7 @@ export class GraphExpander {
     this.clearLayoutData(undefined, true);
 
     // Layout the root level nodes.
-    const layout = new GraphLayout(
-      this.modelGraph,
-      this.dagre,
-      this.showOnNodeItemTypes,
-      this.nodeDataProviderRuns,
-      this.selectedNodeDataProviderRunId,
-      this.testMode,
-      this.config,
-    );
+    const layout = this.createGraphLayout();
     layout.layout();
 
     // From root, update offsets of all nodes that have x, y set (meaning they
@@ -553,5 +490,18 @@ export class GraphExpander {
       );
     }
     return targetHeight;
+  }
+
+  private createGraphLayout(): GraphLayout {
+    return new GraphLayout(
+      this.modelGraph,
+      this.dagre,
+      this.showOnNodeItemTypes,
+      this.nodeDataProviderRuns,
+      this.selectedNodeDataProviderRunId,
+      this.testMode,
+      this.config,
+      this.edgeTensorMode,
+    );
   }
 }

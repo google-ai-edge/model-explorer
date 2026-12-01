@@ -28,6 +28,7 @@ import {
   NodeType,
   OpNode,
 } from '../common/model_graph';
+import {EdgeTensorRef} from '../common/tensor_ref';
 import {
   KeyValuePairs,
   MetadataItem,
@@ -35,6 +36,7 @@ import {
   NodeAttributePairs,
   NodeAttributeValue,
   NodeDataProviderRunData,
+  OutgoingEdge,
   ShowOnNodeItemData,
 } from '../common/types';
 import {
@@ -288,11 +290,15 @@ export class GraphProcessor {
               edge.targetNodeInputId === incomingEdge.targetNodeInputId,
           ) == null
         ) {
-          sourceNode.outgoingEdges.push({
+          const outgoingEdge: OutgoingEdge = {
             targetNodeId: node.id,
             sourceNodeOutputId: incomingEdge.sourceNodeOutputId,
             targetNodeInputId: incomingEdge.targetNodeInputId,
-          });
+          };
+          if (incomingEdge.metadata != null) {
+            outgoingEdge.metadata = {...incomingEdge.metadata};
+          }
+          sourceNode.outgoingEdges.push(outgoingEdge);
         }
       }
     }
@@ -445,6 +451,7 @@ export class GraphProcessor {
     // Do a BFS from seedOpNodes.
     const queue: OpNode[] = [...seedOpNodes];
     const seenNodeIds = new Set<string>();
+    const seenEdgeTensorKeys = new Set<string>();
     while (queue.length > 0) {
       const curNode = queue.shift();
       if (curNode == null || curNode.hideInLayout) {
@@ -504,9 +511,27 @@ export class GraphProcessor {
           modelGraph.layoutGraphEdges[commonNsGroupId][connectionFromNodeId] =
             {};
         }
-        modelGraph.layoutGraphEdges[commonNsGroupId][connectionFromNodeId][
-          connectionToNodeId
-        ] = true;
+        const existingEntry =
+          modelGraph.layoutGraphEdges[commonNsGroupId][connectionFromNodeId][
+            connectionToNodeId
+          ];
+        let tensorRefs: EdgeTensorRef[];
+        if (Array.isArray(existingEntry)) {
+          tensorRefs = existingEntry;
+        } else {
+          tensorRefs = [];
+          modelGraph.layoutGraphEdges[commonNsGroupId][connectionFromNodeId][
+            connectionToNodeId
+          ] = tensorRefs;
+        }
+        const edgeTensorKey = `${commonNsGroupId}\0${connectionFromNodeId}\0${connectionToNodeId}\0${curNode.id}\0${edge.sourceNodeOutputId}`;
+        if (!seenEdgeTensorKeys.has(edgeTensorKey)) {
+          seenEdgeTensorKeys.add(edgeTensorKey);
+          tensorRefs.push({
+            sourceNodeId: curNode.id,
+            outputId: edge.sourceNodeOutputId,
+          });
+        }
       }
 
       for (const edge of outgoingEdges) {

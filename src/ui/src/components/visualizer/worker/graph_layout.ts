@@ -67,6 +67,7 @@ import {
   getOpNodeInputsKeyValuePairsForAttrsTable,
   getOpNodeOutputsKeyValuePairsForAttrsTable,
   getRunName,
+  getTerminalOutputIds,
   isGroupNode,
   isOpNode,
   splitLabel,
@@ -85,6 +86,12 @@ export const LAYOUT_MARGIN_BOTTOM = 16;
 /** Node width for test cases. */
 export const NODE_WIDTH_FOR_TEST = 50;
 
+/** Vertical (TB) layout clearance reserved for unconsumed output pins + badges. */
+export const TERMINAL_STUB_CLEARANCE = 32;
+
+/** Horizontal (LR) layout clearance accommodating badge width in flow direction. */
+export const TERMINAL_STUB_LR_CLEARANCE = 56;
+
 const MIN_NODE_WIDTH = 80;
 
 const ATTRS_TABLE_MARGIN_X = 8;
@@ -97,6 +104,7 @@ export declare interface DagreNode {
   x?: number;
   y?: number;
   config?: GraphNodeConfig;
+  terminalStubClearance?: number;
 }
 
 interface LayoutGraph {
@@ -127,6 +135,7 @@ export class GraphLayout {
     private readonly selectedNodeDataProviderRunId: string | undefined,
     private readonly testMode = false,
     private readonly config?: VisualizerConfig,
+    private readonly edgeTensorMode = false,
   ) {
     this.dagreGraph = new this.dagre.graphlib.Graph();
     this.attrsTableFontSize =
@@ -151,6 +160,10 @@ export class GraphLayout {
 
     // Init.
     this.configLayout(this.dagreGraph, rootNode);
+    const layoutDirection = getLayoutDirection(
+      this.modelGraph,
+      rootNodeId ?? '',
+    );
 
     // Get layout graph.
     const layoutGraph = getLayoutGraph(
@@ -163,6 +176,7 @@ export class GraphLayout {
       this.testMode,
       false,
       this.config,
+      this.edgeTensorMode,
     );
 
     // Set nodes/edges to dagre.
@@ -205,7 +219,8 @@ export class GraphLayout {
       node.localOffsetY = 0;
 
       // Don't consider the bound of the node if it's pinned to the top or bottom
-      // of the group.
+      // of the group. Include any terminal stub clearance in maxX/maxY before
+      // restoring the op node's box dimension below.
       if (
         !dagreNode.config?.pinToGroupTop &&
         !dagreNode.config?.pinToGroupBottom
@@ -214,6 +229,15 @@ export class GraphLayout {
         minY = Math.min(minY, node.y);
         maxX = Math.max(maxX, node.x + node.width);
         maxY = Math.max(maxY, node.y + node.height);
+      }
+
+      const clearance = dagreNode.terminalStubClearance ?? 0;
+      if (clearance > 0) {
+        if (layoutDirection === LayoutDirection.LEFT_RIGHT) {
+          node.width -= clearance;
+        } else {
+          node.height -= clearance;
+        }
       }
     }
 
@@ -224,12 +248,37 @@ export class GraphLayout {
     let maxEdgeY = Number.NEGATIVE_INFINITY;
     const dagreEdgeRefs = this.dagreGraph.edges();
     const edges: ModelEdge[] = [];
-    const layoutDirection = getLayoutDirection(
-      this.modelGraph,
-      rootNodeId ?? '',
-    );
     for (const dagreEdge of dagreEdgeRefs) {
-      const points = this.dagreGraph.edge(dagreEdge).points as Point[];
+      const fromNode = this.modelGraph.nodesById[dagreEdge.v];
+      const toNode = this.modelGraph.nodesById[dagreEdge.w];
+      if (fromNode == null) {
+        console.warn(`Edge from node not found: "${dagreEdge.v}"`);
+        continue;
+      }
+      if (toNode == null) {
+        console.warn(`Edge to node not found: "${dagreEdge.w}"`);
+        continue;
+      }
+      const rawPoints = this.dagreGraph.edge(dagreEdge).points as Point[];
+      const points = rawPoints.map((pt) => ({x: pt.x, y: pt.y}));
+      // For hybrid ops (having both normal outgoing edges and terminal
+      // outputs), snap outgoing edge start points back from the inflated
+      // clearance boundary onto the actual node box before curve generation.
+      const fromClearance =
+        layoutGraph.nodes[dagreEdge.v]?.terminalStubClearance ?? 0;
+      if (fromClearance > 0 && points.length > 0) {
+        if (layoutDirection === LayoutDirection.LEFT_RIGHT) {
+          const boxRight = (fromNode.x ?? 0) + (fromNode.width ?? 0);
+          if (points[0].x > boxRight) {
+            points[0] = {x: boxRight, y: points[0].y};
+          }
+        } else {
+          const boxBottom = (fromNode.y ?? 0) + (fromNode.height ?? 0);
+          if (points[0].y > boxBottom) {
+            points[0] = {x: points[0].x, y: boxBottom};
+          }
+        }
+      }
       // tslint:disable-next-line:no-any Allow arbitrary types.
       const d3 = (globalThis as any)['d3'];
       // tslint:disable-next-line:no-any Allow arbitrary types.
@@ -248,24 +297,22 @@ export class GraphLayout {
               three,
               layoutDirection === LayoutDirection.TOP_BOTTOM,
             );
-      const fromNode = this.modelGraph.nodesById[dagreEdge.v];
-      const toNode = this.modelGraph.nodesById[dagreEdge.w];
-      if (fromNode == null) {
-        console.warn(`Edge from node not found: "${dagreEdge.v}"`);
-        continue;
-      }
-      if (toNode == null) {
-        console.warn(`Edge to node not found: "${dagreEdge.w}"`);
-        continue;
-      }
       const edgeId = `${fromNode.id}|${toNode.id}`;
-      edges.push({
+      const layoutEdgeEntry =
+        this.modelGraph.layoutGraphEdges[rootNodeId || '']?.[fromNode.id]?.[
+          toNode.id
+        ];
+      const modelEdge: ModelEdge = {
         id: edgeId,
         fromNodeId: fromNode.id,
         toNodeId: toNode.id,
         points,
         curvePoints,
-      });
+      };
+      if (Array.isArray(layoutEdgeEntry)) {
+        modelEdge.tensorRefs = layoutEdgeEntry.map((ref) => ({...ref}));
+      }
+      edges.push(modelEdge);
       for (const point of points) {
         minEdgeX = Math.min(minEdgeX, point.x);
         minEdgeY = Math.min(minEdgeY, point.y);
@@ -705,12 +752,14 @@ export function getLayoutGraph(
   testMode = false,
   useFakeNodeSize = false,
   config?: VisualizerConfig,
+  edgeTensorMode = false,
 ): LayoutGraph {
   const layoutGraph: LayoutGraph = {
     nodes: {},
     incomingEdges: {},
     outgoingEdges: {},
   };
+  const layoutDirection = getLayoutDirection(modelGraph, rootGroupNodeId);
 
   // Create layout graph nodes.
   for (const node of nodes) {
@@ -746,6 +795,25 @@ export function getLayoutGraph(
           ),
       config: isOpNode(node) ? node.config : undefined,
     };
+    if (
+      edgeTensorMode &&
+      !useFakeNodeSize &&
+      isOpNode(node) &&
+      !node.config?.pinToGroupTop &&
+      !node.config?.pinToGroupBottom &&
+      getTerminalOutputIds(node, modelGraph).length > 0
+    ) {
+      const clearance =
+        layoutDirection === LayoutDirection.LEFT_RIGHT
+          ? TERMINAL_STUB_LR_CLEARANCE
+          : TERMINAL_STUB_CLEARANCE;
+      if (layoutDirection === LayoutDirection.LEFT_RIGHT) {
+        dagreNode.width += clearance;
+      } else {
+        dagreNode.height += clearance;
+      }
+      dagreNode.terminalStubClearance = clearance;
+    }
     layoutGraph.nodes[node.id] = dagreNode;
   }
 

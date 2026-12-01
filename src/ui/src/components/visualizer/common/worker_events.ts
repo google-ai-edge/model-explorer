@@ -64,6 +64,8 @@ export declare interface ProcessGraphRequest extends WorkerEventBase {
   initialLayout?: boolean;
   // Whether to replace the current graph.
   replace?: boolean;
+  // Whether to reserve terminal output stub clearance during layout.
+  edgeTensorMode?: boolean;
 }
 
 /** The response for processing an input graph. */
@@ -92,6 +94,8 @@ export declare interface ExpandOrCollapseGroupNodeRequest
   // Timestamp of when the request is sent.
   ts?: number;
   config?: VisualizerConfig;
+  // Whether to reserve terminal output stub clearance during layout.
+  edgeTensorMode?: boolean;
 }
 
 /** The response for expanding/collapsing a group node. */
@@ -128,6 +132,8 @@ export declare interface RelayoutGraphRequest extends WorkerEventBase {
   nodeStylerQueries?: NodeStylerRule[];
   triggerNavigationSync?: boolean;
   config?: VisualizerConfig;
+  // Whether to reserve terminal output stub clearance during layout.
+  edgeTensorMode?: boolean;
 }
 
 /** The response for re-laying out the whole graph. */
@@ -155,6 +161,8 @@ export declare interface LocateNodeRequest extends WorkerEventBase {
   noNodeShake?: boolean;
   select?: boolean;
   config?: VisualizerConfig;
+  // Whether to reserve terminal output stub clearance during layout.
+  edgeTensorMode?: boolean;
 }
 
 /** The response for locating a node. */

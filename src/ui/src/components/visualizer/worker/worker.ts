@@ -67,6 +67,7 @@ self.addEventListener('message', (event: Event) => {
         workerEvent.flattenLayers,
         workerEvent.keepLayersWithASingleChild,
         workerEvent.initialLayout,
+        workerEvent.edgeTensorMode === true,
       );
       cacheModelGraph(modelGraph, workerEvent.paneId);
       const resp: ProcessGraphResponse = {
@@ -116,6 +117,7 @@ self.addEventListener('message', (event: Event) => {
           workerEvent.selectedNodeDataProviderRunId,
           workerEvent.all === true,
           workerEvent.config,
+          workerEvent.edgeTensorMode === true,
         );
       } else {
         deepestExpandedGroupNodeIds = handleCollapseGroupNode(
@@ -126,6 +128,7 @@ self.addEventListener('message', (event: Event) => {
           workerEvent.selectedNodeDataProviderRunId,
           workerEvent.all === true,
           workerEvent.config,
+          workerEvent.edgeTensorMode === true,
         );
       }
       cacheModelGraph(modelGraph, workerEvent.rendererId);
@@ -153,6 +156,7 @@ self.addEventListener('message', (event: Event) => {
         workerEvent.targetDeepestGroupNodeIdsToExpand,
         workerEvent.clearAllExpandStates,
         workerEvent.config,
+        workerEvent.edgeTensorMode === true,
       );
       cacheModelGraph(modelGraph, workerEvent.rendererId);
       const resp: RelayoutGraphResponse = {
@@ -183,6 +187,7 @@ self.addEventListener('message', (event: Event) => {
         workerEvent.selectedNodeDataProviderRunId,
         workerEvent.nodeId,
         workerEvent.config,
+        workerEvent.edgeTensorMode === true,
       );
       cacheModelGraph(modelGraph, workerEvent.rendererId);
       const resp: LocateNodeResponse = {
@@ -229,6 +234,7 @@ function handleProcessGraph(
   flattenLayers?: boolean,
   keepLayersWithASingleChild?: boolean,
   initialLayout?: boolean,
+  edgeTensorMode = false,
 ): ModelGraph {
   let error: string | undefined = undefined;
 
@@ -263,6 +269,7 @@ function handleProcessGraph(
       undefined,
       false,
       config,
+      edgeTensorMode,
     );
     try {
       layout.layout();
@@ -291,6 +298,7 @@ function handleExpandGroupNode(
   selectedNodeDataProviderRunId: string | undefined,
   all: boolean,
   config?: VisualizerConfig,
+  edgeTensorMode = false,
 ): string[] {
   const expander = new GraphExpander(
     modelGraph,
@@ -300,6 +308,7 @@ function handleExpandGroupNode(
     selectedNodeDataProviderRunId,
     false,
     config,
+    edgeTensorMode,
   );
 
   // Expane group node.
@@ -369,6 +378,7 @@ function handleCollapseGroupNode(
   selectedNodeDataProviderRunId: string | undefined,
   all: boolean,
   config?: VisualizerConfig,
+  edgeTensorMode = false,
 ): string[] {
   const expander = new GraphExpander(
     modelGraph,
@@ -378,6 +388,7 @@ function handleCollapseGroupNode(
     selectedNodeDataProviderRunId,
     false,
     config,
+    edgeTensorMode,
   );
 
   if (groupNodeId != null) {
@@ -407,6 +418,7 @@ function handleReLayoutGraph(
   targetDeepestGroupNodeIdsToExpand?: string[],
   clearAllExpandStates?: boolean,
   config?: VisualizerConfig,
+  edgeTensorMode = false,
 ) {
   const expander = new GraphExpander(
     modelGraph,
@@ -416,6 +428,7 @@ function handleReLayoutGraph(
     selectedNodeDataProviderRunId,
     false,
     config,
+    edgeTensorMode,
   );
   expander.reLayoutGraph(
     targetDeepestGroupNodeIdsToExpand,
@@ -430,6 +443,7 @@ function handleLocateNode(
   selectedNodeDataProviderRunId: string | undefined,
   nodeId: string,
   config?: VisualizerConfig,
+  edgeTensorMode = false,
 ): string[] {
   const expander = new GraphExpander(
     modelGraph,
@@ -439,6 +453,7 @@ function handleLocateNode(
     selectedNodeDataProviderRunId,
     false,
     config,
+    edgeTensorMode,
   );
   return expander.expandToRevealNode(nodeId);
 }

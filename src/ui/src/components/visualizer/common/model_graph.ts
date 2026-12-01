@@ -17,6 +17,7 @@
  */
 
 import {LayoutConfigs} from './input_graph';
+import {EdgeTensorRef} from './tensor_ref';
 import {
   GraphNodeConfig,
   GraphNodeStyle,
@@ -92,9 +93,14 @@ export declare interface ModelGraph {
 
   /**
    * A map from the id of a group to the edges of its
-   * NS children nodes (fromNodeId -> targetNodeIds).
+   * NS children nodes (fromNodeId -> targetNodeId -> EdgeTensorRef[]).
+   * Boolean `true` is also accepted for backward compatibility with callers
+   * that synthesize layout connections without tensor provenance.
    */
-  layoutGraphEdges: Record<string, Record<string, Record<string, boolean>>>;
+  layoutGraphEdges: Record<
+    string,
+    Record<string, Record<string, EdgeTensorRef[] | boolean>>
+  >;
 
   /** Layout-related configs. */
   layoutConfigs?: LayoutConfigs;
@@ -299,4 +305,11 @@ export declare interface ModelEdge {
   //
   // If set, it will be rendered on edge instead of tensor shape.
   label?: string;
+
+  /**
+   * Ordered, `(sourceNodeId, outputId)`-deduplicated tensor references carried
+   * by this laid-out edge across direct, cross-expanded-group LCA, and
+   * collapsed-group connections.
+   */
+  tensorRefs?: EdgeTensorRef[];
 }
