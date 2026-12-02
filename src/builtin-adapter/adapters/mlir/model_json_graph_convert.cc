@@ -99,7 +99,6 @@ static mlir::OwningOpRef<mlir::ModuleOp> FlatBufferFileToMlirTranslation(
     llvm::SourceMgr* source_mgr, mlir::MLIRContext* context) {
   const llvm::MemoryBuffer* input =
       source_mgr->getMemoryBuffer(source_mgr->getMainFileID());
-  std::string error;
   auto loc = mlir::FileLineColLoc::get(context, input->getBufferIdentifier(),
                                        /*line=*/0, /*column=*/0);
   std::vector<std::string> inputs;
