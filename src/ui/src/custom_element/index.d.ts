@@ -17,6 +17,7 @@
  */
 
 import {GraphCollection} from '../components/visualizer/common/input_graph';
+import {StartupConfiguration} from '../components/visualizer/common/startup_configuration';
 import {TensorDecoration} from '../components/visualizer/common/tensor_decoration';
 import {TensorRef} from '../components/visualizer/common/tensor_ref';
 import {
@@ -83,6 +84,7 @@ export declare interface ModelExplorerVisualizer {
   initialUiState?: VisualizerUiState;
   benchmark?: boolean;
   theme?: 'light' | 'dark';
+  startupConfiguration?: StartupConfiguration;
 
   selectNode: (
     nodeId: string,
@@ -160,6 +162,7 @@ declare global {
 
 export * from '../components/visualizer/common/edge_overlays';
 export * from '../components/visualizer/common/input_graph';
+export * from '../components/visualizer/common/startup_configuration';
 export * from '../components/visualizer/common/sync_navigation';
 export {TaskType} from '../components/visualizer/common/task';
 export * from '../components/visualizer/common/tensor_decoration';

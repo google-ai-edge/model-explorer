@@ -16,12 +16,20 @@
  * ==============================================================================
  */
 
+:host {
+  display: block;
+  min-width: 0;
+}
+
 .container {
   position: relative;
   overflow: visible;
   background-color: var(--me-surface-color);
   border-radius: 99px;
   height: 30px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   padding: 0 8px;
@@ -30,6 +38,9 @@
     display: flex;
     align-items: center;
     width: 250px;
+    flex: 1 1 250px;
+    min-width: 110px;
+    max-width: 100%;
 
     mat-icon.search,
     mat-icon.clear {

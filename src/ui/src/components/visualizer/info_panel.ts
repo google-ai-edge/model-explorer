@@ -364,6 +364,7 @@ export class InfoPanel {
       this.syncNavigationService?.matchNodeIdHighlightDiffs();
       this.appService.panes();
       this.appService.selectedPaneId();
+      this.appService.baselinePaneIndex();
       this.updateCurNodeDiffInfo();
       this.changeDetectorRef.markForCheck();
     });
@@ -964,7 +965,7 @@ export class InfoPanel {
     }
     const baselineIndex =
       this.diffStateService?.getDiffResultForPane(paneIndex)
-        ?.baselinePaneIndex ?? 0;
+        ?.baselinePaneIndex ?? this.appService.getBaselinePaneIndex();
     return paneIndex === baselineIndex;
   }
 

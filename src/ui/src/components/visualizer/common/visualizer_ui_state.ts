@@ -16,11 +16,27 @@
  * ==============================================================================
  */
 
+/** Layout arrangement for multi-pane comparisons (1–4 panes). */
+export declare interface VisualizerPaneLayout {
+  kind: 'single' | 'columns' | 'grid';
+  /** Optional explicit column count (e.g. `2` for 2x2 grid or `3` for 3 columns). */
+  columns?: number;
+}
+
 /**
  * The UI state of the visualizer.
  */
 export declare interface VisualizerUiState {
   paneStates: PaneState[];
+
+  /** Optional layout arrangement for multi-pane views (`single`, `columns`, `grid`). */
+  layout?: VisualizerPaneLayout;
+
+  /**
+   * Baseline pane index for star-topology Diff States and Sync Navigation
+   * default side binding (defaults to `0`).
+   */
+  baselinePaneIndex?: number;
 }
 
 /** The UI state for a pane. */

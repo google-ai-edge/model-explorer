@@ -658,9 +658,10 @@ export class HomePage implements AfterViewInit {
       hideEmptyNodeDataEntries: this.settingsService.getBooleanValue(
         SETTING_HIDE_EMPTY_NODE_DATA_ENTRIES,
       ),
-      showSidePanelOnNodeSelection: this.settingsService.getBooleanValue(
-        SETTING_SHOW_SIDE_PANEL_ON_NODE_SELECTION,
-      ),
+      showSidePanelOnNodeSelection:
+        this.settingsService.getBooleanValue(
+          SETTING_SHOW_SIDE_PANEL_ON_NODE_SELECTION,
+        ) || undefined,
       svgTextRenderer: this.settingsService.getBooleanValue(
         SETTING_USE_SVG_TEXT_RENDERER,
       ),

@@ -229,7 +229,7 @@ visualizer.addEventListener('selectedNodeChanged', (e) => {
   - `collectionLabel` (string, optional): The label of the collection containing
     the node. If omitted, the method searches all collections in the input
     `graphCollections`.
-  - `paneIndex` (number, optional): The index of the pane (0 or 1) in which to
+  - `paneIndex` (number, optional): The index of the pane (`0..N-1`) in which to
     select the node. Defaults to 0.
 
 - **`addNodeDataProviderData`**`(name, data, paneIndex?, clearExisting?)`

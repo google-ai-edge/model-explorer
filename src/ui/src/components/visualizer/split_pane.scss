@@ -38,6 +38,10 @@
       right: 0;
       bottom: 0;
       z-index: 100;
+      max-width: calc(100% - 24px);
+      /* stylelint-disable-next-line declaration-no-important -- override host inline min-width */
+      min-width: 0 !important;
+      box-shadow: var(--me-bubble-shadow);
     }
   }
 }

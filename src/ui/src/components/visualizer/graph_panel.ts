@@ -183,8 +183,14 @@ export class GraphPanel implements OnInit, OnChanges, AfterViewInit, OnDestroy {
       return false;
     }
     const panes = this.appService.panes();
-    if (panes.length >= 2 && this.diffStateService?.isActive() === true) {
-      return this.paneId === panes[0]?.id;
+    if (
+      panes.length > 2 ||
+      (panes.length === 2 && this.diffStateService?.isActive() === true)
+    ) {
+      return (
+        this.appService.getPaneIndexById(this.paneId) ===
+        this.appService.getBaselinePaneIndex()
+      );
     }
     return true;
   }

@@ -29,12 +29,20 @@ import {
   Input,
   NgZone,
   ViewEncapsulation,
+  computed,
+  effect,
   input,
   output,
   viewChild,
 } from '@angular/core';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
+import {GraphCollection} from '../components/visualizer/common/input_graph';
+import {
+  StartupConfiguration,
+  StartupNodeDataInlineEntry,
+} from '../components/visualizer/common/startup_configuration';
+import {SyncNavigationMode} from '../components/visualizer/common/sync_navigation';
 import {
   SelectionDismissedDetail,
   TensorDecoration,
@@ -42,6 +50,14 @@ import {
   TensorHoveredDetail,
 } from '../components/visualizer/common/tensor_decoration';
 import {TensorRef} from '../components/visualizer/common/tensor_ref';
+import {
+  ModelGraphProcessedEvent,
+  NodeDataProviderData,
+  NodeDataProviderGraphData,
+  NodeInfo,
+} from '../components/visualizer/common/types';
+import {VisualizerConfig} from '../components/visualizer/common/visualizer_config';
+import {VisualizerUiState} from '../components/visualizer/common/visualizer_ui_state';
 import {
   ME_HOST_ISOLATED,
   nonEmptyString,
@@ -57,16 +73,7 @@ import {
   SetPaneViewportOptions,
 } from '../components/visualizer/pane_viewport_types';
 import {ShadowRootOverlayContainer} from '../components/visualizer/shadow_root_overlay_container';
-import {
-  GraphCollection,
-  ModelExplorerGlobal,
-  ModelGraphProcessedEvent,
-  NodeDataProviderData,
-  NodeDataProviderGraphData,
-  NodeInfo,
-  VisualizerConfig,
-  VisualizerUiState,
-} from './index';
+import type {ModelExplorerGlobal} from './index';
 
 const loadedIconFontSources = new Set<string>();
 
@@ -140,6 +147,62 @@ export class Wrapper {
   /** The theme (`'light'` or `'dark'`) applied to this visualizer instance. */
   theme = input<'light' | 'dark'>('light');
 
+  /**
+   * Declarative startup configuration (property-only input).
+   *
+   * Applies `uiState`, `visualizerConfig`, `sync`, inline `nodeData[].data`,
+   * and `defaultNodeDataRun`. Explicit element inputs (`config`,
+   * `initialUiState`) override fields from `startupConfiguration`.
+   * Server-only fields (`models`, `adapterSettings`, remote `nodeData[].source`)
+   * are ignored in Custom Element mode.
+   */
+  readonly startupConfiguration = input<StartupConfiguration>();
+
+  private readonly fallbackStartupSyncData = computed(() => {
+    const startup = this.startupConfiguration();
+    const explicitConfig = this.config();
+    if (
+      startup?.sync?.data === undefined ||
+      explicitConfig?.syncNavigationData !== undefined ||
+      startup.visualizerConfig?.syncNavigationData !== undefined
+    ) {
+      return undefined;
+    }
+    return startup.sync.data;
+  });
+
+  readonly resolvedConfig = computed<VisualizerConfig | undefined>(() => {
+    const startup = this.startupConfiguration();
+    const explicitConfig = this.config();
+    const fallbackSyncData = this.fallbackStartupSyncData();
+    if (
+      !startup?.visualizerConfig &&
+      fallbackSyncData === undefined &&
+      !explicitConfig
+    ) {
+      return undefined;
+    }
+    return {
+      ...(startup?.visualizerConfig ?? {}),
+      ...(fallbackSyncData !== undefined
+        ? {syncNavigationData: fallbackSyncData}
+        : {}),
+      ...(explicitConfig ?? {}),
+    };
+  });
+
+  readonly resolvedInitialUiState = computed<VisualizerUiState | undefined>(
+    () => this.initialUiState() ?? this.startupConfiguration()?.uiState,
+  );
+
+  private appliedSyncMode = false;
+  private readonly loadedInlineNodeDataCollections = new Set<string>();
+  private readonly inlineNodeDataRunIdsByCollection = new Map<
+    string,
+    Set<string>
+  >();
+  private readonly defaultRunAppliedPaneKeys = new Set<string>();
+
   //////////////////////////////////////////////////////////////////////////////
   // Outputs
   //
@@ -199,6 +262,14 @@ export class Wrapper {
     };
     const assetFilesBaseUrl = globalOptions.assetFilesBaseUrl ?? 'static_files';
 
+    effect(() => {
+      this.startupConfiguration();
+      this.graphCollections();
+      this.appliedSyncMode = false;
+      this.loadedInlineNodeDataCollections.clear();
+      this.defaultRunAppliedPaneKeys.clear();
+    });
+
     registerMaterialIconsFont(globalOptions, assetFilesBaseUrl);
 
     const hostEl = this.el.nativeElement;
@@ -218,20 +289,7 @@ export class Wrapper {
         styleEl.textContent = stylesheet.cssText;
         shadowRoot.appendChild(styleEl);
       } else {
-        const linkEl = createStyleElement(stylesheet.url);
-        if (globalOptions.cspNonce) {
-          linkEl.nonce = globalOptions.cspNonce;
-        }
-        linkEl.addEventListener(
-          'load',
-          () => {
-            this.ngZone.run(() => {
-              this.visualizer()?.refreshTheme();
-            });
-          },
-          {once: true},
-        );
-        shadowRoot.appendChild(linkEl);
+        this.appendStylesheetLink(shadowRoot, stylesheet.url, globalOptions);
       }
     }
   }
@@ -416,6 +474,153 @@ export class Wrapper {
       () => this.visualizer()?.setSelectedTensor(tensor, paneIndex) ?? false,
     );
   };
+
+  /** Applies startup sync mode, inline node data, and default run after graph processing. */
+  handleModelGraphProcessed(event: ModelGraphProcessedEvent): void {
+    this.modelGraphProcessed.emit(event);
+
+    const startup = this.startupConfiguration();
+    const vis = this.visualizer();
+    if (!startup || !vis) {
+      return;
+    }
+
+    if (startup.sync && !this.appliedSyncMode) {
+      this.appliedSyncMode = true;
+      const fallbackSyncData = this.fallbackStartupSyncData();
+      if (fallbackSyncData !== undefined) {
+        vis.syncNavigationService.updateSyncNavigationData(
+          SyncNavigationMode.VISUALIZER_CONFIG,
+          fallbackSyncData,
+        );
+      }
+      vis.syncNavigationService.setInitialMode(startup.sync.mode);
+    }
+
+    const modelName = event.modelGraph.collectionLabel;
+    if (
+      startup.nodeData &&
+      startup.nodeData.length > 0 &&
+      !this.loadedInlineNodeDataCollections.has(modelName)
+    ) {
+      this.loadedInlineNodeDataCollections.add(modelName);
+      // Remove only prior runs added by this wrapper for `modelName` so
+      // host-added runs (e.g. from `modelGraphProcessed` listeners) survive.
+      const priorRunIds = this.inlineNodeDataRunIdsByCollection.get(modelName);
+      if (priorRunIds && priorRunIds.size > 0) {
+        vis.nodeDataProviderExtensionService.runs.update((runs) => {
+          let changed = false;
+          const next = {...runs};
+          for (const runId of priorRunIds) {
+            if (runId in next) {
+              delete next[runId];
+              changed = true;
+            }
+          }
+          return changed ? next : runs;
+        });
+        priorRunIds.clear();
+      }
+      const ownedRunIds =
+        this.inlineNodeDataRunIdsByCollection.get(modelName) ??
+        new Set<string>();
+      this.inlineNodeDataRunIdsByCollection.set(modelName, ownedRunIds);
+      const inlineEntries = startup.nodeData.filter(
+        (entry): entry is StartupNodeDataInlineEntry =>
+          entry != null &&
+          typeof entry === 'object' &&
+          'data' in entry &&
+          entry.data != null &&
+          typeof entry.data === 'object',
+      );
+      for (let i = 0; i < inlineEntries.length; i++) {
+        const entry = inlineEntries[i];
+        const targetModel = entry.targetModel || '';
+        if (targetModel !== '' && targetModel !== modelName) {
+          continue;
+        }
+        const graphDataName =
+          entry.data[event.modelGraph.id]?.name ||
+          Object.values(entry.data).find((g) => g?.name)?.name ||
+          `Node data ${i + 1}`;
+        const runIdsBefore = new Set(
+          Object.keys(vis.nodeDataProviderExtensionService.runs()),
+        );
+        vis.addNodeDataProviderDataWithGraphIndex(
+          graphDataName,
+          entry.data,
+          event.paneIndex,
+          /* clearExisting= */ false,
+        );
+        for (const runId of Object.keys(
+          vis.nodeDataProviderExtensionService.runs(),
+        )) {
+          if (!runIdsBefore.has(runId)) {
+            ownedRunIds.add(runId);
+          }
+        }
+      }
+    }
+
+    this.applyDefaultNodeDataRun(vis, startup, event);
+  }
+
+  private appendStylesheetLink(
+    shadowRoot: ShadowRoot,
+    url: string,
+    globalOptions: ModelExplorerGlobal,
+  ): void {
+    const linkEl = createStyleElement(url, globalOptions);
+    if (globalOptions.cspNonce) {
+      linkEl.nonce = globalOptions.cspNonce;
+    }
+    linkEl.addEventListener(
+      'load',
+      () => {
+        this.ngZone.run(() => {
+          this.visualizer()?.refreshTheme();
+        });
+      },
+      {once: true},
+    );
+    shadowRoot.appendChild(linkEl);
+  }
+
+  private applyDefaultNodeDataRun(
+    vis: ModelGraphVisualizer,
+    startup: StartupConfiguration,
+    event: ModelGraphProcessedEvent,
+  ): void {
+    const defaultRun = startup.defaultNodeDataRun;
+    if (!defaultRun) {
+      return;
+    }
+    const modelName = event.modelGraph.collectionLabel;
+    if (defaultRun.targetModel && defaultRun.targetModel !== modelName) {
+      return;
+    }
+    const paneId = vis.appService.getPaneIdByIndex(event.paneIndex);
+    if (!paneId) {
+      return;
+    }
+    const paneKey = `${paneId}\x00${modelName}`;
+    if (this.defaultRunAppliedPaneKeys.has(paneKey)) {
+      return;
+    }
+    const runs = Object.values(vis.nodeDataProviderExtensionService.runs());
+    const matchingRun = runs.find(
+      (run) =>
+        run.collectionId === modelName &&
+        (run.runName === defaultRun.runName ||
+          run.nodeDataProviderData?.[event.modelGraph.id]?.name ===
+            defaultRun.runName),
+    );
+    if (!matchingRun) {
+      return;
+    }
+    this.defaultRunAppliedPaneKeys.add(paneKey);
+    vis.appService.setSelectedNodeDataProviderRunId(paneId, matchingRun.runId);
+  }
 }
 
 function resolveStylesheet(
@@ -467,8 +672,12 @@ function registerMaterialIconsFont(
   }
 }
 
-function createStyleElement(url: string): HTMLLinkElement {
+function createStyleElement(
+  url: string,
+  options?: ModelExplorerGlobal,
+): HTMLLinkElement {
   const link = document.createElement('link');
+  void options;
   link.href = url;
   link.rel = 'stylesheet';
   link.type = 'text/css';

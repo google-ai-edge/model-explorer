@@ -87,12 +87,43 @@ export class SyncNavigationButton {
   readonly syncEnabled = computed(() => {
     return this.syncMode() !== SyncNavigationMode.DISABLED;
   });
+  readonly paneCount = computed(() => this.appService.panes().length);
+  readonly syncButtonLabel = computed(() => {
+    const count = this.paneCount();
+    if (count > 2) {
+      return this.syncEnabled() ? `Sync all ${count}` : `Sync (${count})`;
+    }
+    return 'Sync';
+  });
+  readonly helpText = computed(() => {
+    const count = this.paneCount();
+    if (count > 2) {
+      return `Synchronize node and tensor selection across all ${count} panes (anchored to Baseline).`;
+    }
+    return 'Synchronize the node selection across two panes by the given node id mapping.';
+  });
+  readonly multiPaneScopeLabel = computed(() => {
+    const panes = this.appService.panes();
+    if (panes.length <= 2) {
+      return '';
+    }
+    const baseIdx = this.appService.getBaselinePaneIndex();
+    const baseGraph = panes[baseIdx]?.modelGraph;
+    const baseLabel = baseGraph?.id || `Pane ${baseIdx + 1}`;
+    const compIdx = this.appService.getActiveComparedPaneIndex();
+    const compGraph = compIdx >= 0 ? panes[compIdx]?.modelGraph : undefined;
+    if (this.diffCounts() != null && compGraph?.id) {
+      return `All ${panes.length} panes · ${compGraph.id} vs ${baseLabel} (Baseline)`;
+    }
+    return `All ${panes.length} panes · Baseline: ${baseLabel}`;
+  });
   readonly diffCounts = computed<DiffCounts | null>(() => {
     this.syncNavigationService.mode();
     this.syncNavigationService.mappingRevision();
     this.syncNavigationService.matchNodeIdHighlightDiffs();
     this.appService.panes();
     this.appService.selectedPaneId();
+    this.appService.baselinePaneIndex();
     return this.diffStateService?.getActiveDiffCounts() ?? null;
   });
   readonly diffSummaryLabel = computed<string>(() => {
@@ -155,13 +186,23 @@ export class SyncNavigationButton {
 
     // If there is sync navigation data passed through visualizer config, set
     // the sync navigation data for the "visualizer config" mode and select the
-    // mode by default.
+    // mode by default unless an explicit startup mode was already applied.
     if (syncNavigationDataFromVisConfig) {
-      this.syncNavigationService.mode.set(SyncNavigationMode.VISUALIZER_CONFIG);
-      this.syncNavigationService.updateSyncNavigationData(
-        SyncNavigationMode.VISUALIZER_CONFIG,
-        syncNavigationDataFromVisConfig,
-      );
+      if (!this.syncNavigationService.hasExplicitInitialMode()) {
+        this.syncNavigationService.mode.set(
+          SyncNavigationMode.VISUALIZER_CONFIG,
+        );
+      }
+      if (
+        !this.syncNavigationService.savedProcessedSyncNavigationData()[
+          SyncNavigationMode.VISUALIZER_CONFIG
+        ]
+      ) {
+        this.syncNavigationService.updateSyncNavigationData(
+          SyncNavigationMode.VISUALIZER_CONFIG,
+          syncNavigationDataFromVisConfig,
+        );
+      }
     }
   }
 

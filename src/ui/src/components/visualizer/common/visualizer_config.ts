@@ -175,6 +175,14 @@ export declare interface VisualizerConfig {
   edgeOverlaysDataListRightPane?: EdgeOverlaysData[];
 
   /**
+   * Per-pane edge overlays indexed by `paneIndex` (`0..MAX_PANES-1`).
+   *
+   * When present for pane 0 or 1, this entry takes precedence over
+   * `edgeOverlaysDataListLeftPane` / `edgeOverlaysDataListRightPane`.
+   */
+  edgeOverlaysDataListByPane?: EdgeOverlaysData[][];
+
+  /**
    * Default graph renderer.
    *
    * @deprecated This field is no longer used.
@@ -237,7 +245,9 @@ export declare interface VisualizerConfig {
   renameNodeInfoOpNameTo?: string;
 
   /**
-   * If set, show the side panel only when a node is selected.
+   * If set, show the side panel only when a node is selected. When omitted,
+   * defaults to `true` for 3+ pane layouts (floating on the active pane) and
+   * `false` for 1–2 pane layouts.
    */
   showSidePanelOnNodeSelection?: boolean;
 

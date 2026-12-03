@@ -716,14 +716,15 @@ export class DiffStateService {
       return null;
     }
 
-    const baselinePaneIndex = 0;
-    let comparedPaneIndex: number;
-    if (paneIndex > 0 && paneIndex < panes.length) {
-      comparedPaneIndex = paneIndex;
-    } else {
-      const selectedPaneId = this.appService.selectedPaneId();
-      const selectedIdx = panes.findIndex((p) => p.id === selectedPaneId);
-      comparedPaneIndex = selectedIdx > 0 ? selectedIdx : 1;
+    const baselinePaneIndex = this.appService.getBaselinePaneIndex();
+    const comparedPaneIndex =
+      paneIndex >= 0 &&
+      paneIndex < panes.length &&
+      paneIndex !== baselinePaneIndex
+        ? paneIndex
+        : this.appService.getActiveComparedPaneIndex();
+    if (comparedPaneIndex < 0) {
+      return null;
     }
 
     const baselinePane = panes[baselinePaneIndex];
@@ -845,10 +846,10 @@ export class DiffStateService {
     if (!this.isActive()) {
       return null;
     }
-    const selectedPaneId = this.appService.selectedPaneId();
-    const panes = this.appService.panes();
-    const selectedIdx = panes.findIndex((p) => p.id === selectedPaneId);
-    const targetPaneIndex = selectedIdx > 0 ? selectedIdx : 1;
+    const targetPaneIndex = this.appService.getActiveComparedPaneIndex();
+    if (targetPaneIndex < 0) {
+      return null;
+    }
     return this.getDiffResultForPane(targetPaneIndex)?.counts ?? null;
   }
 }

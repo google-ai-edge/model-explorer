@@ -55,7 +55,10 @@ import {
 } from './common/types';
 import {genUid, isOpNode} from './common/utils';
 import {VisualizerConfig} from './common/visualizer_config';
-import {VisualizerUiState} from './common/visualizer_ui_state';
+import {
+  VisualizerPaneLayout,
+  VisualizerUiState,
+} from './common/visualizer_ui_state';
 import {
   ProcessGraphRequest,
   WorkerEvent,
@@ -64,6 +67,9 @@ import {
 import {ME_HOST_ISOLATED} from './host_isolation';
 import {UiStateService} from './ui_state_service';
 import {WorkerService} from './worker_service';
+
+/** Maximum number of comparison panes supported by Model Explorer. */
+export const MAX_PANES = 4;
 
 /**
  * A service to manage shared data and their updates.
@@ -107,6 +113,12 @@ export class AppService {
   ]);
 
   readonly selectedPaneId = signal<string>(this.panes()[0].id);
+
+  /** Optional multi-pane layout (`single`, `columns`, `grid`). */
+  readonly paneLayout = signal<VisualizerPaneLayout | undefined>(undefined);
+
+  /** Baseline pane index for star-topology Diff States & Sync Navigation. */
+  readonly baselinePaneIndex = signal<number>(0);
 
   readonly modelGraphProcessed$ = new Subject<ModelGraphProcessedEvent>();
 
@@ -311,12 +323,21 @@ export class AppService {
       return;
     }
 
-    const curSelectedGraphId = this.panes()[paneIndex].modelGraph?.id || '';
+    const panes = this.panes();
+    if (
+      !Number.isInteger(paneIndex) ||
+      paneIndex < 0 ||
+      paneIndex >= panes.length
+    ) {
+      return;
+    }
+
+    const curSelectedGraphId = panes[paneIndex].modelGraph?.id || '';
     if (curSelectedGraphId === graph.id) {
       return;
     }
 
-    const pane = this.panes()[paneIndex];
+    const pane = panes[paneIndex];
     pane.searchResults = undefined;
     pane.selectedNodeDataProviderRunId = undefined;
     const paneId = pane.id;
@@ -363,8 +384,54 @@ export class AppService {
     initialLayout = true,
     openToLeft = false,
   ) {
+    const existingPanes = this.panes();
+    if (existingPanes.length > 2) {
+      if (existingPanes.length < MAX_PANES) {
+        const newPaneId = this.addPaneWithGraph(
+          graph,
+          flattenLayers,
+          initialLayout,
+        );
+        if (newPaneId) {
+          this.setPaneWidthFractions(this.panes().map(() => 1));
+          this.curSelectedRenderer.set({
+            id: newPaneId,
+            ownerType: RendererOwner.GRAPH_PANEL,
+          });
+          this.selectPane(newPaneId);
+        }
+        return;
+      }
+      // Already at MAX_PANES: replace an adjacent non-current pane without
+      // shifting pane indices or baselinePaneIndex.
+      const selectedIdx = this.getPaneIndexById(this.selectedPaneId());
+      const targetIdx = openToLeft
+        ? selectedIdx > 0
+          ? selectedIdx - 1
+          : 0
+        : selectedIdx === existingPanes.length - 1
+          ? existingPanes.length - 2
+          : existingPanes.length - 1;
+      const targetPane = existingPanes[targetIdx];
+      if (targetPane) {
+        this.selectGraphInPane(
+          graph,
+          targetIdx,
+          flattenLayers,
+          undefined,
+          initialLayout,
+        );
+        this.curSelectedRenderer.set({
+          id: targetPane.id,
+          ownerType: RendererOwner.GRAPH_PANEL,
+        });
+        this.selectPane(targetPane.id);
+      }
+      return;
+    }
+
     // Keep the current pane and remove the other pane when there are two panes.
-    if (this.panes().length === 2) {
+    if (existingPanes.length === 2) {
       this.panes.update((panes) => {
         if (openToLeft) {
           return [panes[1]];
@@ -436,9 +503,135 @@ export class AppService {
     this.workerService.worker.postMessage(processGraphReq);
   }
 
+  /**
+   * Programmatically appends a pane with `graph` up to `MAX_PANES` (4),
+   * returning the new pane ID or `null` if already at `MAX_PANES`.
+   */
+  addPaneWithGraph(
+    graph: Graph,
+    flattenLayers = false,
+    initialLayout = true,
+    widthFraction?: number,
+  ): string | null {
+    if (this.panes().length >= MAX_PANES) {
+      return null;
+    }
+    const paneId = genUid();
+    this.paneIdToGraph[paneId] = graph;
+    this.panes.update((panes) => {
+      const nextCount = panes.length + 1;
+      const defaultFraction = 1 / nextCount;
+      const newPane: Pane = {
+        id: paneId,
+        widthFraction:
+          widthFraction != null && widthFraction > 0
+            ? widthFraction
+            : defaultFraction,
+        flattenLayers,
+        showOnNodeItemTypes: {[paneId]: this.getSavedShowOnNodeItemTypes()},
+      };
+      const savedShowOnEdgeItem = this.getSavedShowOnEdgeItem();
+      if (savedShowOnEdgeItem) {
+        newPane.showOnEdgeItems = {[paneId]: savedShowOnEdgeItem};
+      }
+      return [...panes, newPane];
+    });
+
+    const paneIndex = this.getPaneIndexById(paneId);
+    this.uiStateService.appendPane(widthFraction);
+    this.uiStateService.setSelectedGraphId(
+      graph.id,
+      graph.collectionLabel || '',
+      paneIndex,
+    );
+    this.uiStateService.setFlattenLayers(flattenLayers, paneIndex);
+
+    const processGraphReq: ProcessGraphRequest = {
+      eventType: WorkerEventType.PROCESS_GRAPH_REQ,
+      graph,
+      showOnNodeItemTypes: this.getShowOnNodeItemTypes(paneId, paneId),
+      nodeDataProviderRuns: {},
+      config: this.config ? this.config() : undefined,
+      paneId,
+      groupNodeChildrenCountThreshold:
+        this.getGroupNodeChildrenCountThreshold(),
+      flattenLayers,
+      keepLayersWithASingleChild: this.config()?.keepLayersWithASingleChild,
+      initialLayout,
+      edgeTensorMode: this.claimInitialEdgeTensorMode(paneId, graph.id),
+    };
+    this.workerService.worker.postMessage(processGraphReq);
+    return paneId;
+  }
+
+  /** Returns the clamped baseline pane index (`0..panes.length-1`, default `0`). */
+  getBaselinePaneIndex(): number {
+    const count = this.panes().length;
+    if (count === 0) {
+      return 0;
+    }
+    const raw = this.baselinePaneIndex();
+    return Number.isInteger(raw) && raw >= 0 && raw < count ? raw : 0;
+  }
+
+  /** Sets the baseline pane index (clamped to `0..panes.length-1`). */
+  setBaselinePaneIndex(index: number) {
+    const count = this.panes().length;
+    const clamped =
+      Number.isInteger(index) && index >= 0 && index < count ? index : 0;
+    this.baselinePaneIndex.set(clamped);
+    this.uiStateService.setBaselinePaneIndex(clamped);
+  }
+
+  /**
+   * Returns the index of the active compared pane (the selected pane if it is
+   * not Baseline, otherwise the first non-Baseline pane), or `-1` if fewer than
+   * two panes are open.
+   */
+  getActiveComparedPaneIndex(): number {
+    const panes = this.panes();
+    if (panes.length < 2) {
+      return -1;
+    }
+    const baselinePaneIndex = this.getBaselinePaneIndex();
+    const selectedPaneId = this.selectedPaneId();
+    const selectedIdx = panes.findIndex((p) => p.id === selectedPaneId);
+    if (selectedIdx >= 0 && selectedIdx !== baselinePaneIndex) {
+      return selectedIdx;
+    }
+    return panes.findIndex((_, i) => i !== baselinePaneIndex);
+  }
+
+  /** Sets normalized per-pane width fractions across N panes. */
+  setPaneWidthFractions(fractions: readonly number[]) {
+    this.panes.update((panes) => {
+      if (panes.length === 0) {
+        return panes;
+      }
+      const raw = panes.map((_, i) =>
+        i < fractions.length && fractions[i] > 0 ? fractions[i] : 0,
+      );
+      const sum = raw.reduce((acc, v) => acc + v, 0);
+      const normalized =
+        sum > 0
+          ? raw.map((v) => (v > 0 ? v / sum : 1 / panes.length))
+          : panes.map(() => 1 / panes.length);
+      const finalSum = normalized.reduce((acc, v) => acc + v, 0);
+      for (let i = 0; i < panes.length; i++) {
+        panes[i].widthFraction = normalized[i] / finalSum;
+      }
+      return [...panes];
+    });
+    this.uiStateService.setPaneWidthFractions(
+      this.panes().map((p) => p.widthFraction),
+    );
+  }
+
   getIsGraphInRightPane(graphId: string): boolean {
     const panes = this.panes();
-    return panes.length === 2 && panes[1].modelGraph?.id === graphId;
+    return (
+      panes.length > 1 && panes[panes.length - 1].modelGraph?.id === graphId
+    );
   }
 
   processGraph(
@@ -653,23 +846,45 @@ export class AppService {
   }
 
   closePane(paneId: string) {
+    const panes = this.panes();
+    const removedIndex = panes.findIndex((pane) => pane.id === paneId);
+    if (removedIndex < 0 || panes.length <= 1) {
+      return;
+    }
+
+    const prevBaseline = this.getBaselinePaneIndex();
     delete this.paneIdToGraph[paneId];
     delete this.paneIdToCurModelGraphs[paneId];
-    this.panes.update((panes) => {
+    this.panes.update((curPanes) => {
       // Remove pane.
-      const index = panes.findIndex((pane) => pane.id === paneId);
-      if (index >= 0) {
-        panes.splice(index, 1);
-        this.uiStateService.removePane(index);
+      const idx = curPanes.findIndex((pane) => pane.id === paneId);
+      if (idx >= 0 && curPanes.length > 1) {
+        curPanes.splice(idx, 1);
+        this.uiStateService.removePane(idx);
       }
 
-      // Update width.
-      panes[0].widthFraction = 1;
-      return [...panes];
+      // Normalize remaining pane widths.
+      if (curPanes.length === 1) {
+        curPanes[0].widthFraction = 1;
+      } else if (curPanes.length > 1) {
+        const eq = 1 / curPanes.length;
+        for (const pane of curPanes) {
+          pane.widthFraction = eq;
+        }
+      }
+      return [...curPanes];
     });
 
+    if (removedIndex === prevBaseline) {
+      this.setBaselinePaneIndex(0);
+    } else if (removedIndex < prevBaseline) {
+      this.setBaselinePaneIndex(prevBaseline - 1);
+    }
+
     // Set selected pane.
-    this.selectPane(this.panes()[0].id);
+    if (this.panes().length > 0) {
+      this.selectPane(this.panes()[0].id);
+    }
   }
 
   swapPane() {
@@ -1143,6 +1358,8 @@ export class AppService {
     this.curInitialUiState.set(undefined);
     this.panes.set([{id: genUid(), widthFraction: 1}]);
     this.selectedPaneId.set(this.panes()[0].id);
+    this.paneLayout.set(undefined);
+    this.baselinePaneIndex.set(0);
     this.remoteNodeDataPaths.set([]);
     this.groupNodeChildrenCountThresholdFromUrl = null;
     this.paneIdToGraph = {};

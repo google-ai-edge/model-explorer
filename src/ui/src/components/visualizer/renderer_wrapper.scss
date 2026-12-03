@@ -32,6 +32,7 @@
     position: absolute;
     top: 8px;
     left: 12px;
+    max-width: var(--me-toolbar-max-width, none);
     padding: 0 8px 0 6px;
     box-sizing: border-box;
     height: 40px;
@@ -51,6 +52,8 @@
     }
 
     search-bar {
+      flex: 0 var(--me-search-bar-shrink, 0) 266px;
+      min-width: 126px;
       margin-right: 4px;
     }
 
@@ -61,6 +64,7 @@
     .mat-icon-container {
       width: 24px;
       height: 24px;
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -113,6 +117,7 @@
       border-left: 1px solid var(--me-outline-variant-color);
       margin: 2px 5px;
       height: 20px;
+      flex-shrink: 0;
     }
 
     edge-overlays-dropdown {

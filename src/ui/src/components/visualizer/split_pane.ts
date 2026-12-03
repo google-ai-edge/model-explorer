@@ -67,14 +67,21 @@ export class SplitPane implements OnInit {
   @Input({required: true}) pane!: Pane;
 
   readonly hasSelectedNode: Signal<boolean> = computed(() => {
+    const panes = this.appService.panes();
+    if (panes.length > 2) {
+      // During multi-pane sync navigation, `selectedNode` is overwritten by
+      // synced sibling panes; anchor the floating drawer to the active pane.
+      if (this.appService.selectedPaneId() !== this.pane.id) {
+        return false;
+      }
+      const pane = panes.find((p) => p.id === this.pane.id);
+      return Boolean(pane?.selectedNodeInfo?.nodeId);
+    }
     const selectedNode = this.appService.selectedNode();
     if (!selectedNode || selectedNode.nodeId === '') {
       return false;
     }
-    if (selectedNode.paneId !== this.pane.id) {
-      return false;
-    }
-    return true;
+    return selectedNode.paneId === this.pane.id;
   });
 
   constructor(
@@ -86,16 +93,23 @@ export class SplitPane implements OnInit {
   ngOnInit() {
     this.edgeOverlaysService.setPane(this.pane);
 
-    // Load edge overlays stored in config.
+    // Load edge overlays stored in config (`edgeOverlaysDataListByPane[paneIndex]`
+    // takes precedence over legacy Left/Right lists for panes 0 and 1).
     const config = this.appService.config();
-    const panes = this.appService.panes();
-    const isLeftPane = panes.length > 0 && panes[0].id === this.pane.id;
-    const isRightPane = panes.length > 1 && panes[1].id === this.pane.id;
-    if (isLeftPane && config?.edgeOverlaysDataListLeftPane) {
+    const paneIndex = this.appService.getPaneIndexById(this.pane.id);
+    const byPaneOverlays =
+      paneIndex >= 0
+        ? config?.edgeOverlaysDataListByPane?.[paneIndex]
+        : undefined;
+    if (byPaneOverlays != null) {
+      for (const data of byPaneOverlays) {
+        this.edgeOverlaysService.addEdgeOverlayData(data);
+      }
+    } else if (paneIndex === 0 && config?.edgeOverlaysDataListLeftPane) {
       for (const data of config.edgeOverlaysDataListLeftPane) {
         this.edgeOverlaysService.addEdgeOverlayData(data);
       }
-    } else if (isRightPane && config?.edgeOverlaysDataListRightPane) {
+    } else if (paneIndex === 1 && config?.edgeOverlaysDataListRightPane) {
       for (const data of config.edgeOverlaysDataListRightPane) {
         this.edgeOverlaysService.addEdgeOverlayData(data);
       }
@@ -105,12 +119,12 @@ export class SplitPane implements OnInit {
     const graphCollections = this.appService.curGraphCollections();
     for (const graphCollection of graphCollections) {
       for (const graph of graphCollection.graphs) {
-        if (isLeftPane && graph.tasksData?.edgeOverlaysDataListLeftPane) {
+        if (paneIndex === 0 && graph.tasksData?.edgeOverlaysDataListLeftPane) {
           for (const data of graph.tasksData.edgeOverlaysDataListLeftPane) {
             this.edgeOverlaysService.addEdgeOverlayData(data);
           }
         } else if (
-          isRightPane &&
+          paneIndex === 1 &&
           graph.tasksData?.edgeOverlaysDataListRightPane
         ) {
           for (const data of graph.tasksData.edgeOverlaysDataListRightPane) {
@@ -134,6 +148,10 @@ export class SplitPane implements OnInit {
   }
 
   get showSidePanelOnNodeSelection(): boolean {
-    return this.appService.config()?.showSidePanelOnNodeSelection === true;
+    const explicit = this.appService.config()?.showSidePanelOnNodeSelection;
+    if (explicit !== undefined) {
+      return explicit;
+    }
+    return this.appService.panes().length > 2;
   }
 }

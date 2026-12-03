@@ -27,13 +27,13 @@ limitations under the License.
     <mat-icon [class.loading]="loadingFromCns()">
       {{syncIcon()}}
     </mat-icon>
-    <div>Sync</div>
+    <div class="sync-label" [class.multi-pane]="paneCount() > 2">{{syncButtonLabel()}}</div>
   </div>
 </div>
 
 <ng-template #help>
   <div class="model-explorer-help-popup">
-    Synchronize the node selection across two panes by the given node id mapping.
+    {{helpText()}}
   </div>
 </ng-template>
 
@@ -51,6 +51,11 @@ limitations under the License.
         </div>
       </div>
     </div>
+    @if (multiPaneScopeLabel(); as scopeLabel) {
+      <div class="multi-pane-scope">
+        {{scopeLabel}}
+      </div>
+    }
     @if (diffCounts(); as counts) {
       <div class="diff-summary-chip"
           role="group"

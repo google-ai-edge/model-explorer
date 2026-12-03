@@ -992,11 +992,11 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
                 !hideInLayout
               ) {
                 this.revealNode(mappedNodeId, false);
-                this.syncNavigationService.setShowNoMappedNodeMessage(false);
+                this.syncNavigationService.reportPaneSyncOutcome(true);
               } else if (!mappedNode || hideInLayout) {
-                this.syncNavigationService.setShowNoMappedNodeMessage(true);
+                this.syncNavigationService.reportPaneSyncOutcome(false);
               } else {
-                this.syncNavigationService.setShowNoMappedNodeMessage(false);
+                this.syncNavigationService.reportPaneSyncOutcome(true);
               }
               this.flushClearedCoSelectedSyncState(
                 hadCoSelected,
@@ -1092,7 +1092,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
             [],
           );
           this.tensorDecorationService?.setSelectedTensor(null, myPaneIndex);
-          this.syncNavigationService.setShowNoMappedNodeMessage(true);
+          this.syncNavigationService.reportPaneSyncOutcome(false);
           this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
           return;
         }
@@ -1124,7 +1124,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
           this.tensorDecorationService?.setSelectedTensor(null, myPaneIndex);
         }
 
-        this.syncNavigationService.setShowNoMappedNodeMessage(false);
+        this.syncNavigationService.reportPaneSyncOutcome(true);
         if (producerNodeIds.length <= 1) {
           this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
         }
@@ -1186,10 +1186,11 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     });
 
     // Re-render diff highlights when graph changes in panes, active pane
-    // switches in N-pane mode, or mapping revision updates.
+    // switches in N-pane mode, baseline changes, or mapping revision updates.
     effect(() => {
       this.paneGraphTitlesKey();
       this.appService.selectedPaneId();
+      this.appService.baselinePaneIndex();
       this.syncNavigationService.mappingRevision();
       untracked(() => {
         this.renderDiffHighlights();
@@ -4477,7 +4478,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       // Reveal them and set the first node in the list as selected.
       this.sendRelayoutGraphRequest('', deepestExpandedGroupNodeIds);
       if (processShowNoMappedNodeMessage) {
-        this.syncNavigationService.setShowNoMappedNodeMessage(false);
+        this.syncNavigationService.reportPaneSyncOutcome(true);
       }
     }
     // No need to reveal them if the ids are empty. Just process them
@@ -4485,11 +4486,11 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     else if (nodeIds.length > 0 && deepestExpandedGroupNodeIds.length === 0) {
       processNodesFn();
       if (processShowNoMappedNodeMessage) {
-        this.syncNavigationService.setShowNoMappedNodeMessage(false);
+        this.syncNavigationService.reportPaneSyncOutcome(true);
       }
     } else {
       if (processShowNoMappedNodeMessage) {
-        this.syncNavigationService.setShowNoMappedNodeMessage(true);
+        this.syncNavigationService.reportPaneSyncOutcome(false);
       }
     }
   }
@@ -4593,10 +4594,15 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
 
       this.webglRendererDiffMarkersService?.clear();
       // Legacy v1 path: deleted/added-only presence rule with v1 colors/widths.
+      const baselinePaneIndex = this.appService.getBaselinePaneIndex();
       const otherPaneIndex =
-        this.syncNavigationService.getDefaultTargetPaneIndex(paneIndex);
+        this.syncNavigationService.getDefaultTargetPaneIndex(
+          paneIndex,
+          baselinePaneIndex,
+        );
       const otherGraph = this.appService.panes()[otherPaneIndex]?.modelGraph;
       if (otherGraph) {
+        const isBaseline = paneIndex === baselinePaneIndex;
         for (const node of this.curModelGraph.nodes) {
           if (!this.isNodeRendered(node.id)) {
             continue;
@@ -4616,13 +4622,12 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
           if (allMappedNodesMissing) {
             curHighlights[node.id] = {
               nodeId: node.id,
-              borderWidth: paneIndex === 0 ? deletedWidth : addedWidth,
-              borderColor:
-                paneIndex === 0
-                  ? (curSyncNavigationData?.deletedNodesBorderColor ??
-                    DEFAULT_DELETE_NODES_BORDER_COLOR)
-                  : (curSyncNavigationData?.newNodesBorderColor ??
-                    DEFAULT_NEW_NODES_BORDER_COLOR),
+              borderWidth: isBaseline ? deletedWidth : addedWidth,
+              borderColor: isBaseline
+                ? (curSyncNavigationData?.deletedNodesBorderColor ??
+                  DEFAULT_DELETE_NODES_BORDER_COLOR)
+                : (curSyncNavigationData?.newNodesBorderColor ??
+                  DEFAULT_NEW_NODES_BORDER_COLOR),
             };
           }
         }
@@ -4770,7 +4775,12 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         myPaneIndex,
       )
       .filter((id) => sourceGraph.nodesById[id] != null);
-    return sourceRelated.length > 1;
+    if (sourceRelated.length > 1) {
+      return true;
+    }
+    // In 3/4-pane star sync, a 1-side target pane (e.g. `int8` synced from
+    // `npu` via `fp32`) also maps to 2+ nodes on the Baseline/hub pane.
+    return this.isSourceNodeInMultiNodeSync(myPaneIndex, myNodeId);
   }
 
   /** Repaints node styles and/or v2 diff markers after sync state changes. */

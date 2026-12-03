@@ -21,6 +21,7 @@ import {ComponentPortal} from '@angular/cdk/portal';
 import {CommonModule} from '@angular/common';
 import {
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   ElementRef,
   Signal,
@@ -28,6 +29,7 @@ import {
   ViewContainerRef,
   computed,
   effect,
+  inject,
   signal,
 } from '@angular/core';
 import {FormControl, ReactiveFormsModule} from '@angular/forms';
@@ -187,29 +189,32 @@ export class GraphSelector {
     return count;
   });
 
+  private readonly changeDetectorRef = inject(ChangeDetectorRef);
   private readonly curFilterText = signal<string>('');
   private portal: ComponentPortal<GraphSelectorPanel> | null = null;
-
-  private readonly selectedGraphId = computed(() => {
-    const pane = this.appService.getSelectedPane();
-    if (!pane || !pane.modelGraph) {
-      return '';
-    }
-    return pane.modelGraph.id;
-  });
 
   constructor(
     private readonly appService: AppService,
     private readonly overlay: Overlay,
     private readonly viewContainerRef: ViewContainerRef,
   ) {
-    // Update selected graph when the data source in app service is updated.
+    // Update selected graph when the active pane or data source changes.
+    const selectedGraphTarget = computed(() => {
+      const pane = this.appService.getSelectedPane();
+      if (!pane || !pane.modelGraph) {
+        return null;
+      }
+      return {
+        id: pane.modelGraph.id,
+        collectionLabel: pane.modelGraph.collectionLabel ?? '',
+      };
+    });
     effect(() => {
-      const selectedGraphId = this.selectedGraphId();
-      if (!selectedGraphId) {
+      const target = selectedGraphTarget();
+      if (!target || target.id === '') {
         return;
       }
-      this.updateSelectedGraphInfo(selectedGraphId);
+      this.updateSelectedGraphInfo(target.id, target.collectionLabel);
     });
   }
 
@@ -242,7 +247,10 @@ export class GraphSelector {
 
   handleGraphSelected() {
     if (this.selectedGraph.value) {
-      this.updateSelectedGraphInfo(this.selectedGraph.value.id);
+      this.updateSelectedGraphInfo(
+        this.selectedGraph.value.id,
+        this.selectedGraph.value.collectionLabel,
+      );
       this.appService.selectGraphInCurrentPane(this.selectedGraph.value);
       this.appService.curInitialUiState.set(undefined);
       this.appService.selectNode(this.appService.selectedPaneId(), undefined);
@@ -321,21 +329,38 @@ export class GraphSelector {
     return labelWidth;
   }
 
-  private updateSelectedGraphInfo(selectedGraphId: string) {
-    let foundGraph = false;
-    for (const collectionItem of this.graphCollectionItems()) {
+  private updateSelectedGraphInfo(
+    selectedGraphId: string,
+    selectedCollectionLabel?: string,
+  ) {
+    const collections = this.graphCollectionItems();
+    if (selectedCollectionLabel != null && selectedCollectionLabel !== '') {
+      for (const collectionItem of collections) {
+        if (collectionItem.label !== selectedCollectionLabel) {
+          continue;
+        }
+        for (const graphItem of collectionItem.graphs) {
+          if (graphItem.graph.id === selectedGraphId) {
+            this.selectedGraphNodeCount = graphItem.nonHiddenNodeCount;
+            this.selectedGraphCollectionLabel = collectionItem.label;
+            this.selectedCollection = collectionItem.collection;
+            this.selectedGraph.setValue(graphItem.graph);
+            this.changeDetectorRef.markForCheck();
+            return;
+          }
+        }
+      }
+    }
+    for (const collectionItem of collections) {
       for (const graphItem of collectionItem.graphs) {
         if (graphItem.graph.id === selectedGraphId) {
           this.selectedGraphNodeCount = graphItem.nonHiddenNodeCount;
           this.selectedGraphCollectionLabel = collectionItem.label;
           this.selectedCollection = collectionItem.collection;
           this.selectedGraph.setValue(graphItem.graph);
-          foundGraph = true;
-          break;
+          this.changeDetectorRef.markForCheck();
+          return;
         }
-      }
-      if (foundGraph) {
-        break;
       }
     }
   }

@@ -16,10 +16,14 @@ limitations under the License.
 ==============================================================================
 -->
 
-<div class="container" #panesContainer>
+<div class="container" #panesContainer
+    [class.grid-layout]="isGridLayout"
+    [class.multi-pane]="panes().length > 2"
+    [style.--me-pane-cols]="gridColumnCount">
   <div class="pane-container"
       *ngFor="let pane of panes(); let i = index; trackBy: trackByPaneId"
       [attr.data-pane-id]="pane.id"
+      [attr.data-pane-index]="i"
       [class.selected]="isPaneSelected(pane)"
       [style.width.%]="getPaneWidthPct(i)">
     @if (getShowLoading(pane)) {
@@ -76,17 +80,39 @@ limitations under the License.
     }
 
     <div class="pane-title-container" *ngIf="hasSplitPane"
-        [class.extra-left-padding]="i === 1"
-        [class.extra-right-padding]="i === 0">
+        [class.extra-left-padding]="showTwoPaneResizer && i === 1"
+        [class.extra-right-padding]="showTwoPaneResizer && i === 0"
+        [class.npane-extra-left-padding]="hasNPaneSyncSeamLeftClearance(i)"
+        [class.npane-extra-right-padding]="hasNPaneSyncSeamRightClearance(i)">
       <div class="pane-title">
-        {{getPaneTitle(pane)}}
+        <span class="pane-title-text">{{getPaneTitle(pane)}}</span>
+        @if (isBaselinePane(i)) {
+          <span class="baseline-badge"
+              matTooltip="Diff colors in other panes are relative to this pane">
+            Baseline
+          </span>
+        }
       </div>
       <div class="buttons-container">
-        <div class="icon-container swap" (click)="handleClickSwapPane()"
-            (mousedown)="$event.stopPropagation()"
-            matTooltip="Swap pane">
-          <mat-icon>swap_horiz</mat-icon>
-        </div>
+        @if (showTwoPaneResizer) {
+          <div class="icon-container swap" (click)="handleClickSwapPane()"
+              (mousedown)="$event.stopPropagation()"
+              matTooltip="Swap pane">
+            <mat-icon>swap_horiz</mat-icon>
+          </div>
+        } @else if (canPromoteToBaseline(i)) {
+          <div class="icon-container set-baseline"
+              role="button"
+              tabindex="0"
+              aria-label="Set as comparison baseline"
+              (click)="handleClickSetBaseline(i)"
+              (keydown.enter)="handleClickSetBaseline(i)"
+              (keydown.space)="handleClickSetBaseline(i); $event.preventDefault()"
+              (mousedown)="$event.stopPropagation()"
+              matTooltip="Set as comparison baseline">
+            <mat-icon>outlined_flag</mat-icon>
+          </div>
+        }
         <div class="icon-container close" (click)="handleClickClosePane(pane)"
             (mousedown)="$event.stopPropagation()"
             matTooltip="Close pane">
@@ -98,9 +124,9 @@ limitations under the License.
     </split-pane>
   </div>
 
-  <!-- Resizer in the middle -->
+  <!-- Resizer in the middle (2-pane columns only) -->
   <div class="resizer split-pane"
-      *ngIf="hasSplitPane"
+      *ngIf="showTwoPaneResizer"
       [style.left]="resizerLeft"
       (mousedown)="handleMouseDownResizer($event, panesContainer)">
     <div class="resizer-line"></div>
@@ -109,7 +135,10 @@ limitations under the License.
   <!-- Sync navigation -->
   @if (hasSplitPane && allPanesLoaded()) {
     <div class="sync-navigation-container"
-        [style.left]="resizerLeft">
+        [class.npane-centered]="!showTwoPaneResizer"
+        [class.grid-hub]="isGridHubSync"
+        [style.left]="syncButtonLeft"
+        [style.top]="syncButtonTop">
       <sync-navigation-button></sync-navigation-button>
       <div class="no-mapped-node-message" #noMappedNodeMessage>
         No mapped node found

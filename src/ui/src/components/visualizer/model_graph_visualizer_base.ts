@@ -37,7 +37,7 @@ import {
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {loadGraphsJson} from '../../common/utils';
-import {AppService} from './app_service';
+import {AppService, MAX_PANES} from './app_service';
 import {GLOBAL_KEY} from './common/consts';
 import {Graph, GraphCollection} from './common/input_graph';
 import {ModelGraph, OpNode} from './common/model_graph';
@@ -586,7 +586,10 @@ export abstract class ModelGraphVisualizerBase
 
     // Reveal node.
     this.appService.selectGraphInPane(targetGraph, paneIndex);
-    const paneId = this.appService.panes()[paneIndex].id;
+    const paneId = this.appService.getPaneIdByIndex(paneIndex);
+    if (!paneId) {
+      return;
+    }
     this.appService.curInitialUiState.set(undefined);
     this.appService.selectNode(paneId, undefined);
     this.appService.curToLocateNodeInfo.set(undefined);
@@ -920,16 +923,31 @@ export abstract class ModelGraphVisualizerBase
     }
     // Initial ui state exists.
     else {
+      const requestedPaneStates = this.initialUiState.paneStates.slice(
+        0,
+        MAX_PANES,
+      );
+      const paneCount = requestedPaneStates.length;
+      this.appService.paneLayout.set(this.initialUiState.layout);
+      this.uiStateService.setLayout(this.initialUiState.layout);
+
+      const fallbackGraph = curGraphCollections[0]?.graphs[0];
+      const resolvePaneGraph = (paneState: {
+        selectedCollectionLabel: string;
+        selectedGraphId: string;
+      }): Graph | undefined =>
+        this.findGraphFromCollections(
+          paneState.selectedCollectionLabel,
+          paneState.selectedGraphId,
+        ) ?? fallbackGraph;
+
       // One pane.
-      if (this.initialUiState.paneStates.length === 1) {
-        const paneState = this.initialUiState.paneStates[0];
+      if (paneCount === 1) {
+        const paneState = requestedPaneStates[0];
         const initialLayout =
           paneState.selectedNodeId === '' &&
           paneState.deepestExpandedGroupNodeIds.length === 0;
-        const selectedGraph = this.findGraphFromCollections(
-          paneState.selectedCollectionLabel,
-          paneState.selectedGraphId,
-        );
+        const selectedGraph = resolvePaneGraph(paneState);
         const flattenLayers = paneState.flattenLayers === true;
         if (selectedGraph) {
           this.appService.selectGraphInCurrentPane(
@@ -938,63 +956,64 @@ export abstract class ModelGraphVisualizerBase
             undefined,
             initialLayout,
           );
-        } else {
-          // Fall back to first graph.
-          const firstGraph = curGraphCollections[0].graphs[0];
-          this.appService.selectGraphInCurrentPane(
-            firstGraph,
-            flattenLayers,
-            undefined,
-            initialLayout,
-          );
         }
         this.appService.setFlattenLayersInCurrentPane(flattenLayers);
       }
-      // Two panes.
-      else if (this.initialUiState.paneStates.length === 2) {
-        // Load graph in pane0.
-        const pane0 = this.initialUiState.paneStates[0];
-        const selectedGraph0 = this.findGraphFromCollections(
-          pane0.selectedCollectionLabel,
-          pane0.selectedGraphId,
-        );
+      // Multi-pane (2..MAX_PANES).
+      else {
+        const pane0 = requestedPaneStates[0];
         const flattenLayers0 = pane0.flattenLayers === true;
+        const selectedGraph0 = resolvePaneGraph(pane0);
         if (selectedGraph0) {
           this.appService.selectGraphInCurrentPane(
             selectedGraph0,
             flattenLayers0,
           );
-        } else {
-          // Fall back to first graph.
-          const firstGraph = curGraphCollections[0].graphs[0];
-          this.appService.selectGraphInCurrentPane(firstGraph, flattenLayers0);
         }
         this.appService.setFlattenLayersInCurrentPane(flattenLayers0);
 
-        // Add graph in pane1.
-        const pane1 = this.initialUiState.paneStates[1];
-        const flattenLayers1 = pane1.flattenLayers === true;
-        const selectedGraph1 = this.findGraphFromCollections(
-          pane1.selectedCollectionLabel,
-          pane1.selectedGraphId,
-        );
-        if (selectedGraph1) {
-          this.appService.openGraphInSplitPane(selectedGraph1, flattenLayers1);
+        for (let i = 1; i < paneCount; i++) {
+          const paneState = requestedPaneStates[i];
+          const flattenLayers = paneState.flattenLayers === true;
+          const selectedGraph = resolvePaneGraph(paneState);
+          if (!selectedGraph) {
+            continue;
+          }
+          if (paneCount === 2) {
+            this.appService.openGraphInSplitPane(selectedGraph, flattenLayers);
+          } else {
+            this.appService.addPaneWithGraph(
+              selectedGraph,
+              flattenLayers,
+              /* initialLayout= */ true,
+              paneState.widthFraction,
+            );
+          }
+        }
+
+        // Apply baseline pane index (default 0, clamped to 0..paneCount-1).
+        if (this.initialUiState.baselinePaneIndex != null) {
+          this.appService.setBaselinePaneIndex(
+            this.initialUiState.baselinePaneIndex,
+          );
         } else {
-          // Fall back to first graph.
-          const firstGraph = curGraphCollections[0].graphs[0];
-          this.appService.openGraphInSplitPane(firstGraph, flattenLayers1);
+          this.appService.setBaselinePaneIndex(0);
         }
 
-        // Select pane.
-        if (pane0.selected) {
-          this.appService.selectPaneByIndex(0);
-        } else if (pane1.selected) {
-          this.appService.selectPaneByIndex(1);
+        // Select requested pane (scan all panes 0..paneCount-1).
+        const selectedIdx = requestedPaneStates.findIndex((p) => p.selected);
+        if (selectedIdx >= 0) {
+          this.appService.selectPaneByIndex(selectedIdx);
         }
 
-        // Pane width.
-        this.appService.setPaneWidthFraction(pane0.widthFraction);
+        // Apply pane width fractions.
+        if (paneCount === 2) {
+          this.appService.setPaneWidthFraction(pane0.widthFraction);
+        } else {
+          this.appService.setPaneWidthFractions(
+            requestedPaneStates.map((p) => p.widthFraction),
+          );
+        }
       }
     }
 

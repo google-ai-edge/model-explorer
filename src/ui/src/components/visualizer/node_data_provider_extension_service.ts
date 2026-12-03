@@ -24,7 +24,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import {toObservable} from '@angular/core/rxjs-interop';
 
 import {apiFetch} from '../../common/api_auth';
 import {IS_EXTERNAL} from '../../common/flags';
@@ -90,33 +89,33 @@ export class NodeDataProviderExtensionService {
   // extensionId -> { runId -> running or not }
   readonly runStatus = signal<Record<string, Record<string, boolean>>>({});
 
-  private readonly leftPaneModelGraph$ = toObservable(
-    computed(() => this.appService.panes()[0].modelGraph),
-  );
-
-  private readonly rightPaneModelGraph$ = toObservable(
-    computed(() => {
-      const panes = this.appService.panes();
-      if (panes.length <= 1) {
-        return undefined;
-      }
-      return panes[1].modelGraph;
-    }),
-  );
+  private readonly lastModelGraphByPaneId = new Map<
+    string,
+    ModelGraph | undefined
+  >();
 
   constructor(private readonly appService: AppService) {
-    this.leftPaneModelGraph$.subscribe((modelGraph) => {
-      if (modelGraph == null) {
-        return;
+    effect(() => {
+      const panes = this.appService.panes();
+      const activePaneIds = new Set(panes.map((pane) => pane.id));
+      for (const paneId of this.lastModelGraphByPaneId.keys()) {
+        if (!activePaneIds.has(paneId)) {
+          this.lastModelGraphByPaneId.delete(paneId);
+        }
       }
-      this.handleModelGraphInPaneChanged(modelGraph, 0);
-    });
-
-    this.rightPaneModelGraph$.subscribe((modelGraph) => {
-      if (modelGraph == null) {
-        return;
+      for (let paneIndex = 0; paneIndex < panes.length; paneIndex++) {
+        const pane = panes[paneIndex];
+        const prevModelGraph = this.lastModelGraphByPaneId.get(pane.id);
+        if (pane.modelGraph !== prevModelGraph) {
+          this.lastModelGraphByPaneId.set(pane.id, pane.modelGraph);
+          if (pane.modelGraph != null) {
+            const modelGraph = pane.modelGraph;
+            untracked(() => {
+              this.handleModelGraphInPaneChanged(modelGraph, paneIndex);
+            });
+          }
+        }
       }
-      this.handleModelGraphInPaneChanged(modelGraph, 1);
     });
   }
 

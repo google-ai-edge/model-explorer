@@ -27,6 +27,7 @@ import {
   DestroyRef,
   effect,
   ElementRef,
+  inject,
   QueryList,
   Signal,
   ViewChild,
@@ -47,6 +48,7 @@ import {
   WorkerEvent,
   WorkerEventType,
 } from './common/worker_events';
+import {DiffStateService} from './diff_state_service';
 import {SplitPane} from './split_pane';
 import {SyncNavigationButton} from './sync_navigation_button';
 import {SyncNavigationService} from './sync_navigation_service';
@@ -101,6 +103,9 @@ export class SplitPanesContainer implements AfterViewInit {
 
   curUpdateProcessingProgressReq?: UpdateProcessingProgressRequest;
 
+  private readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
   private hideNoMappedNodeMessageTimeoutId = -1;
 
   constructor(
@@ -182,6 +187,18 @@ export class SplitPanesContainer implements AfterViewInit {
     this.appService.swapPane();
   }
 
+  handleClickSetBaseline(paneIndex: number) {
+    this.appService.setBaselinePaneIndex(paneIndex);
+  }
+
+  canPromoteToBaseline(paneIndex: number): boolean {
+    return (
+      !this.showTwoPaneResizer &&
+      this.hasSplitPane &&
+      paneIndex !== this.appService.getBaselinePaneIndex()
+    );
+  }
+
   handleClickClosePane(pane: Pane) {
     this.appService.closePane(pane.id);
   }
@@ -237,11 +254,127 @@ export class SplitPanesContainer implements AfterViewInit {
     return pane.id === this.appService.selectedPaneId();
   }
 
-  getPaneWidthPct(paneIndex: number): number {
+  getPaneWidthPct(paneIndex: number): number | null {
+    const panes = this.appService.panes();
+    if (this.isGridLayout) {
+      return null;
+    }
+    if (panes.length === 2) {
+      return (
+        (paneIndex === 0
+          ? this.curLeftWidthFraction
+          : 1 - this.curLeftWidthFraction) * 100
+      );
+    }
+    const pane = panes[paneIndex];
+    if (!pane) {
+      return 100 / Math.max(panes.length, 1);
+    }
+    const sum = panes.reduce(
+      (acc, p) => acc + (p.widthFraction > 0 ? p.widthFraction : 0),
+      0,
+    );
+    if (sum > 0 && pane.widthFraction > 0) {
+      return (pane.widthFraction / sum) * 100;
+    }
+    return 100 / panes.length;
+  }
+
+  get isGridLayout(): boolean {
+    const panes = this.appService.panes();
+    if (panes.length <= 1) {
+      return false;
+    }
+    const layout = this.appService.paneLayout();
+    if (layout?.kind === 'grid') {
+      return true;
+    }
+    if (layout?.kind === 'columns' || layout?.kind === 'single') {
+      return false;
+    }
+    return panes.length >= 4;
+  }
+
+  get gridColumnCount(): number {
+    const panes = this.appService.panes();
+    const layout = this.appService.paneLayout();
+    if (
+      layout?.columns != null &&
+      Number.isInteger(layout.columns) &&
+      layout.columns >= 1
+    ) {
+      return Math.min(layout.columns, Math.max(panes.length, 1));
+    }
+    return this.isGridLayout ? 2 : Math.max(panes.length, 1);
+  }
+
+  get gridRowCount(): number {
+    if (!this.isGridLayout) {
+      return 1;
+    }
+    const cols = Math.max(this.gridColumnCount, 1);
+    return Math.max(1, Math.ceil(this.appService.panes().length / cols));
+  }
+
+  get isGridHubSync(): boolean {
     return (
-      (paneIndex === 0
-        ? this.curLeftWidthFraction
-        : 1 - this.curLeftWidthFraction) * 100
+      this.isGridLayout && this.gridColumnCount >= 2 && this.gridRowCount >= 2
+    );
+  }
+
+  get showTwoPaneResizer(): boolean {
+    return this.appService.panes().length === 2 && !this.isGridLayout;
+  }
+
+  get syncButtonLeft(): string {
+    if (this.showTwoPaneResizer) {
+      return this.resizerLeft;
+    }
+    if (this.isGridLayout) {
+      return this.gridColumnCount >= 2
+        ? `${100 / this.gridColumnCount}%`
+        : '50%';
+    }
+    const pane0WidthPct = this.getPaneWidthPct(0);
+    return pane0WidthPct != null ? `${pane0WidthPct}%` : '50%';
+  }
+
+  get syncButtonTop(): string {
+    if (this.isGridHubSync) {
+      return `calc(${100 / this.gridRowCount}% + 0.5px)`;
+    }
+    return '0px';
+  }
+
+  hasNPaneSyncSeamLeftClearance(paneIndex: number): boolean {
+    if (this.showTwoPaneResizer || !this.hasSplitPane) {
+      return false;
+    }
+    if (this.isGridHubSync) {
+      return paneIndex === this.gridColumnCount + 1;
+    }
+    return (!this.isGridLayout || this.gridColumnCount >= 2) && paneIndex === 1;
+  }
+
+  hasNPaneSyncSeamRightClearance(paneIndex: number): boolean {
+    if (this.showTwoPaneResizer || !this.hasSplitPane) {
+      return false;
+    }
+    if (this.isGridHubSync) {
+      return paneIndex === this.gridColumnCount;
+    }
+    return (!this.isGridLayout || this.gridColumnCount >= 2) && paneIndex === 0;
+  }
+
+  isBaselinePane(paneIndex: number): boolean {
+    const panes = this.appService.panes();
+    const baseline = this.appService.getBaselinePaneIndex();
+    return (
+      panes.length > 1 &&
+      paneIndex === baseline &&
+      (panes.length > 2 ||
+        baseline !== 0 ||
+        this.diffStateService?.isActive() === true)
     );
   }
 

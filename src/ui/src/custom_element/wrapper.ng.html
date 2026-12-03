@@ -19,13 +19,13 @@ limitations under the License.
 <div class="me-custom-element-container">
   <model-graph-visualizer
       [graphCollections]="graphCollections()"
-      [config]="config()"
-      [initialUiState]="initialUiState()"
+      [config]="resolvedConfig()"
+      [initialUiState]="resolvedInitialUiState()"
       [benchmark]="benchmark()"
       [theme]="theme()"
       (titleClicked)="titleClicked.emit()"
       (uiStateChanged)="uiStateChanged.emit($event)"
-      (modelGraphProcessed)="modelGraphProcessed.emit($event)"
+      (modelGraphProcessed)="handleModelGraphProcessed($event)"
       (selectedNodeChanged)="selectedNodeChanged.emit($event)"
       (hoveredNodeChanged)="hoveredNodeChanged.emit($event)"
       (doubleClickedNodeChanged)="doubleClickedNodeChanged.emit($event)"

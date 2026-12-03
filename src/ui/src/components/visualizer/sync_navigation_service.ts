@@ -136,6 +136,22 @@ function makePortLookupKey(nodeId: string, outputId: string): string {
   return toTensorKey({graphId: '', nodeId, outputId});
 }
 
+function endpointDedupKey(ep: SyncNavigationEndpoint): string {
+  return `${ep.nodeId}\0${ep.outputId ?? ''}`;
+}
+
+function pushUniqueEndpoint(
+  list: SyncNavigationEndpoint[],
+  seen: Set<string>,
+  ep: SyncNavigationEndpoint,
+): void {
+  const key = endpointDedupKey(ep);
+  if (!seen.has(key)) {
+    seen.add(key);
+    list.push(ep);
+  }
+}
+
 function createEmptyDirectionalIndex(): DirectionalLookupIndex {
   return {
     nodeToTargets: new Map(),
@@ -334,18 +350,79 @@ export class SyncNavigationService {
     Record<string, ProcessedSyncNavigationData>
   >({});
 
+  private explicitInitialModeSet = false;
+  private inSyncBroadcast = false;
+  private broadcastAnyTargetMatched = false;
+  private broadcastAnyTargetMissed = false;
+
+  /** Sets the initial startup mode, marking it so lazy UI defaults do not overwrite it. */
+  setInitialMode(mode: SyncNavigationMode): void {
+    this.explicitInitialModeSet = true;
+    this.mode.set(mode);
+  }
+
+  /** Whether an explicit startup sync mode has already been applied. */
+  hasExplicitInitialMode(): boolean {
+    return this.explicitInitialModeSet;
+  }
+
   updateNavigationSource(info: NavigationSourceInfo) {
     if (this.mode() === SyncNavigationMode.DISABLED) {
       return;
     }
-    this.navigationSourceChanged$.next(info);
+    this.runWithSyncOutcomeTracking(info.nodeId === '', () => {
+      this.navigationSourceChanged$.next(info);
+    });
   }
 
   updateTensorNavigationSource(info: TensorNavigationSourceInfo) {
     if (this.mode() === SyncNavigationMode.DISABLED) {
       return;
     }
-    this.tensorNavigationSourceChanged$.next(info);
+    this.runWithSyncOutcomeTracking(info.tensor == null, () => {
+      this.tensorNavigationSourceChanged$.next(info);
+    });
+  }
+
+  /**
+   * Records whether a target pane resolved a mapped node/tensor for the active
+   * sync broadcast so N-pane mode only shows "No mapped node found" when zero
+   * target panes matched (independent of subscription order).
+   */
+  reportPaneSyncOutcome(matched: boolean): void {
+    if (!this.inSyncBroadcast) {
+      this.setShowNoMappedNodeMessage(!matched);
+      return;
+    }
+    if (matched) {
+      this.broadcastAnyTargetMatched = true;
+    } else {
+      this.broadcastAnyTargetMissed = true;
+    }
+  }
+
+  private runWithSyncOutcomeTracking(
+    isClearEvent: boolean,
+    emitFn: () => void,
+  ): void {
+    if (isClearEvent) {
+      this.setShowNoMappedNodeMessage(false);
+      emitFn();
+      return;
+    }
+    this.inSyncBroadcast = true;
+    this.broadcastAnyTargetMatched = false;
+    this.broadcastAnyTargetMissed = false;
+    try {
+      emitFn();
+    } finally {
+      this.inSyncBroadcast = false;
+    }
+    if (this.broadcastAnyTargetMatched) {
+      this.setShowNoMappedNodeMessage(false);
+    } else if (this.broadcastAnyTargetMissed) {
+      this.setShowNoMappedNodeMessage(true);
+    }
   }
 
   updateSyncNavigationData(mode: SyncNavigationMode, data: SyncNavigationData) {
@@ -444,83 +521,112 @@ export class SyncNavigationService {
         if (!curSyncNavigationData) {
           return [nodeId];
         }
+        const baselineIdx = this.getActiveBaselinePaneIndex();
+        const resolvedTargetPaneIndex =
+          targetPaneIndex ??
+          this.getDefaultTargetPaneIndex(paneIndex, baselineIdx);
+
         if (curSyncNavigationData.isV1) {
-          // Preserve exact v1 lookup & fallback behavior.
+          // Preserve exact v1 lookup & fallback behavior: positional (pane 0 =
+          // left, pane 1 = right) in 2-pane mode regardless of baselinePaneIndex,
+          // with 2-hop star routing around baselineIdx in 3+ pane mode.
+          const isTwoPane = (this.appService?.panes().length ?? 2) <= 2;
+          const v1LeftIdx = isTwoPane ? 0 : baselineIdx;
           const leftToRightMapping =
             curSyncNavigationData.leftToRightMapping ?? {};
           const rightToLeftMapping =
             curSyncNavigationData.rightToLeftMapping ?? {};
+          const disableFallback =
+            curSyncNavigationData.disableMappingFallback === true;
+          if (
+            !isTwoPane &&
+            paneIndex !== v1LeftIdx &&
+            resolvedTargetPaneIndex !== v1LeftIdx &&
+            paneIndex !== resolvedTargetPaneIndex
+          ) {
+            const directBase = rightToLeftMapping[nodeId] ?? [];
+            const pivotIds =
+              directBase.length > 0
+                ? directBase
+                : disableFallback
+                  ? []
+                  : [nodeId];
+            const out = new Set<string>();
+            for (const pivotId of pivotIds) {
+              const step2 = leftToRightMapping[pivotId] ?? [];
+              if (step2.length > 0) {
+                for (const id of step2) {
+                  out.add(id);
+                }
+              } else if (!disableFallback) {
+                out.add(pivotId);
+              }
+            }
+            return [...out];
+          }
           const targetMapping =
-            paneIndex === 0 ? leftToRightMapping : rightToLeftMapping;
+            paneIndex === v1LeftIdx ? leftToRightMapping : rightToLeftMapping;
           const mappedNodeIds = targetMapping[nodeId] ?? [];
           if (mappedNodeIds.length > 0) {
             return mappedNodeIds;
           }
-          return curSyncNavigationData.disableMappingFallback ? [] : [nodeId];
+          return disableFallback ? [] : [nodeId];
         }
 
-        const resolvedTargetPaneIndex =
-          targetPaneIndex ?? this.getDefaultTargetPaneIndex(paneIndex);
         const sourcePane = this.getPaneBindingInfo(paneIndex);
         const targetPane = this.getPaneBindingInfo(resolvedTargetPaneIndex);
-        const boundDirections = this.getBoundDirections(
+        const direct = this.resolveDirectV2NodeIds(
           curSyncNavigationData,
           sourcePane,
           targetPane,
+          nodeId,
+          baselineIdx,
         );
-
-        // Step 2: Node-level mapped endpoints (union across all matching entries).
-        const nodeResults = new Set<string>();
-        for (const dirIndex of boundDirections) {
-          const pairs = dirIndex.nodeToTargets.get(nodeId) ?? [];
-          for (const {from, to} of pairs) {
-            if (
-              endpointMatchesPane(
-                from,
-                sourcePane,
-                curSyncNavigationData.warnedMismatches,
-              ) &&
-              endpointMatchesPane(
-                to,
-                targetPane,
-                curSyncNavigationData.warnedMismatches,
-              )
-            ) {
-              nodeResults.add(to.nodeId);
-            }
-          }
-        }
-        if (nodeResults.size > 0) {
-          return [...nodeResults];
+        if (direct.hasExplicit) {
+          return direct.ids;
         }
 
-        // Step 3: Port-level fallback (a port mapping implies node correspondence).
-        const portResults = new Set<string>();
-        for (const dirIndex of boundDirections) {
-          const pairs = dirIndex.portNodeToTargets.get(nodeId) ?? [];
-          for (const {from, to} of pairs) {
-            if (
-              endpointMatchesPane(
-                from,
-                sourcePane,
-                curSyncNavigationData.warnedMismatches,
-              ) &&
-              endpointMatchesPane(
-                to,
-                targetPane,
-                curSyncNavigationData.warnedMismatches,
-              )
-            ) {
-              portResults.add(to.nodeId);
-            }
-          }
-        }
-        if (portResults.size > 0) {
-          return [...portResults];
+        // N-pane 2-hop star/hub routing (`source -> pivot -> target`), checking
+        // the active Baseline pane first and then any other open hub pane (e.g.
+        // after promoting a non-initial pane to Baseline).
+        const disableFallback =
+          curSyncNavigationData.disableMappingFallback === true;
+        const routedIds = this.routeViaPivotPanes<string>({
+          sourcePaneIndex: paneIndex,
+          targetPaneIndex: resolvedTargetPaneIndex,
+          baselinePaneIndex: baselineIdx,
+          disableFallback,
+          keyOf: (id) => id,
+          resolveLeg1: (pivotPane) => {
+            const leg1 = this.resolveDirectV2NodeIds(
+              curSyncNavigationData,
+              sourcePane,
+              pivotPane,
+              nodeId,
+              baselineIdx,
+            );
+            return {items: leg1.ids, hasExplicit: leg1.hasExplicit};
+          },
+          fallbackMid: (pivotIdx) =>
+            this.paneMayContainNode(pivotIdx, nodeId) ? [nodeId] : [],
+          resolveLeg2: (pivotPane, midId) => {
+            const leg2 = this.resolveDirectV2NodeIds(
+              curSyncNavigationData,
+              pivotPane,
+              targetPane,
+              midId,
+              baselineIdx,
+            );
+            return {items: leg2.ids, hasExplicit: leg2.hasExplicit};
+          },
+          leg2Fallback: (midId) => midId,
+        });
+        if (routedIds != null) {
+          return routedIds;
         }
 
         // Step 5: MATCH_NODE_ID fallback when enabled.
-        return curSyncNavigationData.disableMappingFallback ? [] : [nodeId];
+        return disableFallback ? [] : [nodeId];
       }
       default:
         return [nodeId];
@@ -547,7 +653,9 @@ export class SyncNavigationService {
           return [];
         }
         if (curSyncNavigationData.isV1) {
-          return paneIndex === 0
+          const isTwoPane = (this.appService?.panes().length ?? 2) <= 2;
+          const v1LeftIdx = isTwoPane ? 0 : this.getActiveBaselinePaneIndex();
+          return paneIndex === v1LeftIdx
             ? (curSyncNavigationData.leftRelatedNodes[nodeId] ?? [])
             : (curSyncNavigationData.rightRelatedNodes[nodeId] ?? []);
         }
@@ -621,59 +729,79 @@ export class SyncNavigationService {
       ).map((nodeId) => ({nodeId}));
     }
 
+    const baselineIdx = this.getActiveBaselinePaneIndex();
     const sourcePane = this.getPaneBindingInfo(sourcePaneIndex);
     const targetPane = this.getPaneBindingInfo(targetPaneIndex);
-    const boundDirections = this.getBoundDirections(
+    const direct = this.resolveDirectV2TensorEndpoints(
       curData,
       sourcePane,
       targetPane,
+      tensor.nodeId,
+      tensor.outputId,
+      baselineIdx,
     );
+    if (direct.hasExplicit) {
+      return direct.endpoints;
+    }
 
-    const seen = new Set<string>();
-    const results: SyncNavigationEndpoint[] = [];
-    const addEndpoint = (ep: SyncNavigationEndpoint) => {
-      const key = `${ep.nodeId}\0${ep.outputId ?? ''}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        results.push(ep);
-      }
-    };
-
-    // Step 4a: Exact tensor/port mapping lookup.
-    const lookupKey = makePortLookupKey(tensor.nodeId, tensor.outputId);
-    for (const dirIndex of boundDirections) {
-      const pairs = dirIndex.tensorToTargets.get(lookupKey) ?? [];
-      for (const {from, to} of pairs) {
-        if (
-          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
-          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
-        ) {
-          addEndpoint(to);
+    // N-pane 2-hop star/hub routing for cross-pane tensor/port sync.
+    const disableFallback = curData.disableMappingFallback === true;
+    const routedEndpoints = this.routeViaPivotPanes<SyncNavigationEndpoint>({
+      sourcePaneIndex,
+      targetPaneIndex,
+      baselinePaneIndex: baselineIdx,
+      disableFallback,
+      keyOf: endpointDedupKey,
+      resolveLeg1: (pivotPane) => {
+        const leg1 = this.resolveDirectV2TensorEndpoints(
+          curData,
+          sourcePane,
+          pivotPane,
+          tensor.nodeId,
+          tensor.outputId,
+          baselineIdx,
+        );
+        return {items: leg1.endpoints, hasExplicit: leg1.hasExplicit};
+      },
+      fallbackMid: (pivotIdx) =>
+        this.paneMayContainNode(pivotIdx, tensor.nodeId)
+          ? [{nodeId: tensor.nodeId, outputId: tensor.outputId}]
+          : [],
+      resolveLeg2: (pivotPane, midEp) => {
+        if (midEp.outputId != null && midEp.outputId !== '') {
+          const leg2 = this.resolveDirectV2TensorEndpoints(
+            curData,
+            pivotPane,
+            targetPane,
+            midEp.nodeId,
+            midEp.outputId,
+            baselineIdx,
+          );
+          return {items: leg2.endpoints, hasExplicit: leg2.hasExplicit};
         }
-      }
-    }
-    if (results.length > 0) {
-      return results;
-    }
-
-    // Step 4b: Fall back to node-level entries for the tensor's producer node.
-    for (const dirIndex of boundDirections) {
-      const pairs = dirIndex.nodeToTargets.get(tensor.nodeId) ?? [];
-      for (const {from, to} of pairs) {
-        if (
-          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
-          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
-        ) {
-          addEndpoint(to);
-        }
-      }
-    }
-    if (results.length > 0) {
-      return results;
+        const leg2Nodes = this.resolveDirectV2NodeIds(
+          curData,
+          pivotPane,
+          targetPane,
+          midEp.nodeId,
+          baselineIdx,
+        );
+        return {
+          items: leg2Nodes.ids.map((id) => ({nodeId: id})),
+          hasExplicit: leg2Nodes.hasExplicit,
+        };
+      },
+      leg2Fallback: (midEp) =>
+        midEp.outputId != null && midEp.outputId !== ''
+          ? {nodeId: midEp.nodeId, outputId: midEp.outputId}
+          : {nodeId: midEp.nodeId},
+    });
+    if (routedEndpoints != null) {
+      return routedEndpoints;
     }
 
     // Step 5: Fallback to same nodeId + outputId when enabled.
-    return curData.disableMappingFallback
+    return disableFallback
       ? []
       : [{nodeId: tensor.nodeId, outputId: tensor.outputId}];
   }
@@ -699,75 +827,37 @@ export class SyncNavigationService {
       return [];
     }
 
-    const result: EffectiveMappingEntry[] = [];
-    for (const mapping of curData.indexedMappings) {
-      const forwardMatch =
-        sideMatchesPane(
-          mapping.source,
-          baselinePane,
-          /* isSourceRole= */ true,
-          baselinePaneIndex,
-        ) &&
-        sideMatchesPane(
-          mapping.target,
-          comparedPane,
-          /* isSourceRole= */ false,
-          baselinePaneIndex,
-        );
-      if (forwardMatch) {
-        for (const entry of mapping.entries) {
-          const validFrom = entry.from.filter((ep) =>
-            endpointMatchesPane(ep, baselinePane, curData.warnedMismatches),
-          );
-          const validTo = entry.to.filter((ep) =>
-            endpointMatchesPane(ep, comparedPane, curData.warnedMismatches),
-          );
-          if (validFrom.length > 0 || validTo.length > 0) {
-            result.push({
-              ...entry,
-              from: validFrom,
-              to: validTo,
-            });
-          }
-        }
-        continue;
-      }
+    const direct = this.collectDirectComparisonEntries(
+      curData,
+      baselinePane,
+      comparedPane,
+      baselinePaneIndex,
+    );
+    if (direct.length > 0 || curData.isV1) {
+      return direct;
+    }
 
-      const reverseMatch =
-        sideMatchesPane(
-          mapping.source,
-          comparedPane,
-          /* isSourceRole= */ true,
-          baselinePaneIndex,
-        ) &&
-        sideMatchesPane(
-          mapping.target,
-          baselinePane,
-          /* isSourceRole= */ false,
-          baselinePaneIndex,
-        );
-      if (reverseMatch) {
-        for (const entry of mapping.entries) {
-          if (entry.direction === 'forward') {
-            continue;
-          }
-          const validFrom = entry.to.filter((ep) =>
-            endpointMatchesPane(ep, baselinePane, curData.warnedMismatches),
-          );
-          const validTo = entry.from.filter((ep) =>
-            endpointMatchesPane(ep, comparedPane, curData.warnedMismatches),
-          );
-          if (validFrom.length > 0 || validTo.length > 0) {
-            result.push({
-              ...entry,
-              from: validFrom,
-              to: validTo,
-            });
-          }
-        }
+    // If a non-hub pane was promoted to Baseline in N-pane mode and the active
+    // v2 mappings were authored in a star around another open pane (hub),
+    // compose `baseline -> hub -> compared` entries so diff states stay accurate.
+    for (const hubIdx of this.getCandidatePivotPaneIndices(
+      baselinePane.paneIndex,
+      comparedPane.paneIndex,
+      baselinePaneIndex,
+    )) {
+      const hubPane = this.getPaneBindingInfo(hubIdx);
+      const composed = this.composeComparisonEntriesViaHub(
+        curData,
+        baselinePane,
+        hubPane,
+        comparedPane,
+        hubIdx,
+      );
+      if (composed.length > 0) {
+        return composed;
       }
     }
-    return result;
+    return [];
   }
 
   getSyncNavigationData(): SyncNavigationData | undefined {
@@ -881,12 +971,19 @@ export class SyncNavigationService {
   /** Returns the default Baseline-relative target pane index for `sourcePaneIndex`. */
   getDefaultTargetPaneIndex(
     sourcePaneIndex: number,
-    baselinePaneIndex = 0,
+    baselinePaneIndex?: number,
   ): number {
-    if (sourcePaneIndex !== baselinePaneIndex) {
-      return baselinePaneIndex;
+    const resolvedBaseline =
+      baselinePaneIndex ?? this.getActiveBaselinePaneIndex();
+    if (sourcePaneIndex !== resolvedBaseline) {
+      return resolvedBaseline;
     }
-    return this.getOtherPaneIndices(sourcePaneIndex)[0] ?? baselinePaneIndex;
+    return this.getOtherPaneIndices(sourcePaneIndex)[0] ?? resolvedBaseline;
+  }
+
+  /** Returns the active Baseline pane index from `AppService` (defaults to `0`). */
+  getActiveBaselinePaneIndex(): number {
+    return this.appService?.getBaselinePaneIndex() ?? 0;
   }
 
   async loadFromCns(path: string): Promise<string> {
@@ -957,12 +1054,390 @@ export class SyncNavigationService {
     return indices;
   }
 
+  private getCandidatePivotPaneIndices(
+    sourcePaneIndex: number,
+    targetPaneIndex: number,
+    baselinePaneIndex: number,
+  ): number[] {
+    const paneCount = this.appService?.panes().length ?? 2;
+    if (paneCount <= 2 || sourcePaneIndex === targetPaneIndex) {
+      return [];
+    }
+    const pivots: number[] = [];
+    if (
+      baselinePaneIndex >= 0 &&
+      baselinePaneIndex < paneCount &&
+      baselinePaneIndex !== sourcePaneIndex &&
+      baselinePaneIndex !== targetPaneIndex
+    ) {
+      pivots.push(baselinePaneIndex);
+    }
+    for (let i = 0; i < paneCount; i++) {
+      if (
+        i !== sourcePaneIndex &&
+        i !== targetPaneIndex &&
+        !pivots.includes(i)
+      ) {
+        pivots.push(i);
+      }
+    }
+    return pivots;
+  }
+
+  private paneMayContainNode(paneIndex: number, nodeId: string): boolean {
+    const graph = this.appService?.panes()[paneIndex]?.modelGraph;
+    return graph == null || graph.nodesById[nodeId] != null;
+  }
+
+  private routeViaPivotPanes<T>(params: {
+    sourcePaneIndex: number;
+    targetPaneIndex: number;
+    baselinePaneIndex: number;
+    disableFallback: boolean;
+    keyOf: (item: T) => string;
+    resolveLeg1: (pivotPane: PaneBindingInfo) => {
+      items: readonly T[];
+      hasExplicit: boolean;
+    };
+    fallbackMid: (pivotIdx: number) => readonly T[];
+    resolveLeg2: (
+      pivotPane: PaneBindingInfo,
+      mid: T,
+    ) => {items: readonly T[]; hasExplicit: boolean};
+    leg2Fallback: (mid: T) => T;
+  }): T[] | null {
+    for (const pivotIdx of this.getCandidatePivotPaneIndices(
+      params.sourcePaneIndex,
+      params.targetPaneIndex,
+      params.baselinePaneIndex,
+    )) {
+      const pivotPane = this.getPaneBindingInfo(pivotIdx);
+      const leg1 = params.resolveLeg1(pivotPane);
+      const midItems = leg1.hasExplicit
+        ? leg1.items
+        : params.disableFallback
+          ? []
+          : params.fallbackMid(pivotIdx);
+      if (midItems.length === 0) {
+        continue;
+      }
+
+      const seen = new Set<string>();
+      const routed: T[] = [];
+      let anyLeg2Explicit = false;
+      const pushUnique = (item: T) => {
+        const key = params.keyOf(item);
+        if (!seen.has(key)) {
+          seen.add(key);
+          routed.push(item);
+        }
+      };
+
+      for (const mid of midItems) {
+        const leg2 = params.resolveLeg2(pivotPane, mid);
+        if (leg2.hasExplicit) {
+          anyLeg2Explicit = true;
+          for (const item of leg2.items) {
+            pushUnique(item);
+          }
+        } else if (leg1.hasExplicit && !params.disableFallback) {
+          pushUnique(params.leg2Fallback(mid));
+        }
+      }
+      if ((leg1.hasExplicit || anyLeg2Explicit) && routed.length > 0) {
+        return routed;
+      }
+    }
+    return null;
+  }
+
+  private resolveDirectV2NodeIds(
+    curData: ProcessedSyncNavigationData,
+    sourcePane: PaneBindingInfo,
+    targetPane: PaneBindingInfo,
+    nodeId: string,
+    baselinePaneIndex: number,
+  ): {ids: string[]; hasExplicit: boolean} {
+    const boundDirections = this.getBoundDirections(
+      curData,
+      sourcePane,
+      targetPane,
+      baselinePaneIndex,
+    );
+    if (boundDirections.length === 0) {
+      return {ids: [], hasExplicit: false};
+    }
+
+    // Step 2: Node-level mapped endpoints (union across all matching entries).
+    const nodeResults = new Set<string>();
+    for (const dirIndex of boundDirections) {
+      const pairs = dirIndex.nodeToTargets.get(nodeId) ?? [];
+      for (const {from, to} of pairs) {
+        if (
+          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
+          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
+        ) {
+          nodeResults.add(to.nodeId);
+        }
+      }
+    }
+    if (nodeResults.size > 0) {
+      return {ids: [...nodeResults], hasExplicit: true};
+    }
+
+    // Step 3: Port-level fallback (a port mapping implies node correspondence).
+    const portResults = new Set<string>();
+    for (const dirIndex of boundDirections) {
+      const pairs = dirIndex.portNodeToTargets.get(nodeId) ?? [];
+      for (const {from, to} of pairs) {
+        if (
+          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
+          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
+        ) {
+          portResults.add(to.nodeId);
+        }
+      }
+    }
+    if (portResults.size > 0) {
+      return {ids: [...portResults], hasExplicit: true};
+    }
+
+    return {ids: [], hasExplicit: false};
+  }
+
+  private resolveDirectV2TensorEndpoints(
+    curData: ProcessedSyncNavigationData,
+    sourcePane: PaneBindingInfo,
+    targetPane: PaneBindingInfo,
+    nodeId: string,
+    outputId: string,
+    baselinePaneIndex: number,
+  ): {endpoints: SyncNavigationEndpoint[]; hasExplicit: boolean} {
+    const boundDirections = this.getBoundDirections(
+      curData,
+      sourcePane,
+      targetPane,
+      baselinePaneIndex,
+    );
+    if (boundDirections.length === 0) {
+      return {endpoints: [], hasExplicit: false};
+    }
+
+    const seen = new Set<string>();
+    const results: SyncNavigationEndpoint[] = [];
+
+    // Step 4a: Exact tensor/port mapping lookup.
+    const lookupKey = makePortLookupKey(nodeId, outputId);
+    for (const dirIndex of boundDirections) {
+      const pairs = dirIndex.tensorToTargets.get(lookupKey) ?? [];
+      for (const {from, to} of pairs) {
+        if (
+          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
+          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
+        ) {
+          pushUniqueEndpoint(results, seen, to);
+        }
+      }
+    }
+    if (results.length > 0) {
+      return {endpoints: results, hasExplicit: true};
+    }
+
+    // Step 4b: Fall back to node-level entries for the tensor's producer node.
+    for (const dirIndex of boundDirections) {
+      const pairs = dirIndex.nodeToTargets.get(nodeId) ?? [];
+      for (const {from, to} of pairs) {
+        if (
+          endpointMatchesPane(from, sourcePane, curData.warnedMismatches) &&
+          endpointMatchesPane(to, targetPane, curData.warnedMismatches)
+        ) {
+          pushUniqueEndpoint(results, seen, to);
+        }
+      }
+    }
+    return {endpoints: results, hasExplicit: results.length > 0};
+  }
+
+  private collectDirectComparisonEntries(
+    curData: ProcessedSyncNavigationData,
+    baselinePane: PaneBindingInfo,
+    comparedPane: PaneBindingInfo,
+    baselinePaneIndex: number,
+  ): EffectiveMappingEntry[] {
+    const result: EffectiveMappingEntry[] = [];
+    for (const mapping of curData.indexedMappings) {
+      const forwardMatch =
+        sideMatchesPane(
+          mapping.source,
+          baselinePane,
+          /* isSourceRole= */ true,
+          baselinePaneIndex,
+        ) &&
+        sideMatchesPane(
+          mapping.target,
+          comparedPane,
+          /* isSourceRole= */ false,
+          baselinePaneIndex,
+        );
+      if (forwardMatch) {
+        for (const entry of mapping.entries) {
+          const validFrom = entry.from.filter((ep) =>
+            endpointMatchesPane(ep, baselinePane, curData.warnedMismatches),
+          );
+          const validTo = entry.to.filter((ep) =>
+            endpointMatchesPane(ep, comparedPane, curData.warnedMismatches),
+          );
+          if (validFrom.length > 0 || validTo.length > 0) {
+            result.push({...entry, from: validFrom, to: validTo});
+          }
+        }
+        continue;
+      }
+
+      const reverseMatch =
+        sideMatchesPane(
+          mapping.source,
+          comparedPane,
+          /* isSourceRole= */ true,
+          baselinePaneIndex,
+        ) &&
+        sideMatchesPane(
+          mapping.target,
+          baselinePane,
+          /* isSourceRole= */ false,
+          baselinePaneIndex,
+        );
+      if (reverseMatch) {
+        for (const entry of mapping.entries) {
+          if (entry.direction === 'forward') {
+            continue;
+          }
+          const validFrom = entry.to.filter((ep) =>
+            endpointMatchesPane(ep, baselinePane, curData.warnedMismatches),
+          );
+          const validTo = entry.from.filter((ep) =>
+            endpointMatchesPane(ep, comparedPane, curData.warnedMismatches),
+          );
+          if (validFrom.length > 0 || validTo.length > 0) {
+            result.push({...entry, from: validFrom, to: validTo});
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  private composeComparisonEntriesViaHub(
+    curData: ProcessedSyncNavigationData,
+    baselinePane: PaneBindingInfo,
+    hubPane: PaneBindingInfo,
+    comparedPane: PaneBindingInfo,
+    hubPaneIndex: number,
+  ): EffectiveMappingEntry[] {
+    const baseToHub = this.collectDirectComparisonEntries(
+      curData,
+      baselinePane,
+      hubPane,
+      hubPaneIndex,
+    );
+    const hubToComp = this.collectDirectComparisonEntries(
+      curData,
+      hubPane,
+      comparedPane,
+      hubPaneIndex,
+    );
+    const allowFallback = curData.disableMappingFallback !== true;
+    if (baseToHub.length === 0 && hubToComp.length === 0) {
+      return [];
+    }
+    if (!allowFallback && (baseToHub.length === 0 || hubToComp.length === 0)) {
+      return [];
+    }
+
+    const baseGraph =
+      this.appService?.panes()[baselinePane.paneIndex]?.modelGraph;
+    const compGraph =
+      this.appService?.panes()[comparedPane.paneIndex]?.modelGraph;
+    const hubToCompByNode = new Map<string, number[]>();
+    for (let i = 0; i < hubToComp.length; i++) {
+      for (const ep of hubToComp[i].from) {
+        pushToMapArray(hubToCompByNode, ep.nodeId, i);
+      }
+    }
+
+    const usedHubToComp = new Set<number>();
+    const composed: EffectiveMappingEntry[] = [];
+    for (const e1 of baseToHub) {
+      const toSeen = new Set<string>();
+      const toList: SyncNavigationEndpoint[] = [];
+      let matchedE2: EffectiveMappingEntry | undefined;
+      for (const hubEp of e1.to) {
+        const e2Indices = hubToCompByNode.get(hubEp.nodeId) ?? [];
+        if (e2Indices.length > 0) {
+          for (const idx of e2Indices) {
+            usedHubToComp.add(idx);
+            const e2 = hubToComp[idx];
+            matchedE2 = matchedE2 ?? e2;
+            for (const targetEp of e2.to) {
+              pushUniqueEndpoint(toList, toSeen, targetEp);
+            }
+          }
+        } else if (
+          allowFallback &&
+          compGraph?.nodesById[hubEp.nodeId] != null
+        ) {
+          pushUniqueEndpoint(toList, toSeen, {
+            nodeId: hubEp.nodeId,
+            outputId: hubEp.outputId,
+          });
+        }
+      }
+      if (e1.from.length > 0 && toList.length > 0) {
+        const isOneToOneSame =
+          e1.from.length === 1 && toList.length === 1 && matchedE2 != null;
+        composed.push({
+          from: e1.from,
+          to: toList,
+          direction:
+            e1.direction === 'forward' || matchedE2?.direction === 'forward'
+              ? 'forward'
+              : 'both',
+          kind: isOneToOneSame ? undefined : (e1.kind ?? matchedE2?.kind),
+          origin: e1.origin ?? matchedE2?.origin,
+          label: isOneToOneSame ? undefined : (e1.label ?? matchedE2?.label),
+          isV1: false,
+        });
+      }
+    }
+
+    if (allowFallback && baseGraph != null) {
+      for (let i = 0; i < hubToComp.length; i++) {
+        if (usedHubToComp.has(i)) {
+          continue;
+        }
+        const e2 = hubToComp[i];
+        const fromList = e2.from
+          .filter((ep) => baseGraph.nodesById[ep.nodeId] != null)
+          .map((ep) => ({nodeId: ep.nodeId, outputId: ep.outputId}));
+        if (fromList.length > 0 && e2.to.length > 0) {
+          composed.push({
+            ...e2,
+            from: fromList,
+          });
+        }
+      }
+    }
+    return composed;
+  }
+
   private getBoundDirections(
     data: ProcessedSyncNavigationData,
     sourcePane: PaneBindingInfo,
     targetPane: PaneBindingInfo,
-    baselinePaneIndex = 0,
+    baselinePaneIndex?: number,
   ): DirectionalLookupIndex[] {
+    const resolvedBaseline =
+      baselinePaneIndex ?? this.getActiveBaselinePaneIndex();
     const indices: DirectionalLookupIndex[] = [];
     for (const mapping of data.indexedMappings) {
       const forwardMatch =
@@ -970,31 +1445,31 @@ export class SyncNavigationService {
           mapping.source,
           sourcePane,
           /* isSourceRole= */ true,
-          baselinePaneIndex,
+          resolvedBaseline,
         ) &&
         sideMatchesPane(
           mapping.target,
           targetPane,
           /* isSourceRole= */ false,
-          baselinePaneIndex,
+          resolvedBaseline,
         );
       const reverseMatch =
         sideMatchesPane(
           mapping.source,
           targetPane,
           /* isSourceRole= */ true,
-          baselinePaneIndex,
+          resolvedBaseline,
         ) &&
         sideMatchesPane(
           mapping.target,
           sourcePane,
           /* isSourceRole= */ false,
-          baselinePaneIndex,
+          resolvedBaseline,
         );
       if (forwardMatch && reverseMatch) {
-        if (sourcePane.paneIndex === baselinePaneIndex) {
+        if (sourcePane.paneIndex === resolvedBaseline) {
           indices.push(mapping.forwardIndex);
-        } else if (targetPane.paneIndex === baselinePaneIndex) {
+        } else if (targetPane.paneIndex === resolvedBaseline) {
           indices.push(mapping.reverseIndex);
         } else {
           indices.push(mapping.forwardIndex, mapping.reverseIndex);

@@ -47,6 +47,15 @@
     &:hover {
       opacity: 1;
     }
+
+    .sync-label {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+
+      &.multi-pane {
+        padding: 0 2px;
+      }
+    }
   }
 
   &.enabled {
@@ -112,8 +121,29 @@
     }
   }
 
-  .section-label:has(+ .diff-summary-chip) {
+  .section-label:has(+ .diff-summary-chip),
+  .section-label:has(+ .multi-pane-scope) {
     margin-bottom: 0;
+  }
+
+  .multi-pane-scope {
+    padding: 5px 12px;
+    font-size: 11px;
+    line-height: 15px;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+    color: var(--me-on-surface-variant-color);
+    background-color: var(--me-surface-container-color);
+    border-bottom: 1px solid var(--me-outline-hairline-variant-color);
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 6px;
+  }
+
+  .multi-pane-scope:has(+ .diff-summary-chip) {
+    margin-bottom: 0;
+    padding-bottom: 3px;
+    border-bottom: none;
   }
 
   .diff-summary-chip {

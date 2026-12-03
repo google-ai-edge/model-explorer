@@ -18,7 +18,11 @@
 
 import {Injectable, signal} from '@angular/core';
 
-import {PaneState, VisualizerUiState} from './common/visualizer_ui_state';
+import {
+  PaneState,
+  VisualizerPaneLayout,
+  VisualizerUiState,
+} from './common/visualizer_ui_state';
 
 /**
  * A service to manage UI state.
@@ -91,11 +95,64 @@ export class UiStateService {
     });
   }
 
+  /** Appends a new pane state for programmatic N-pane initialization (up to 4 panes). */
+  appendPane(widthFraction?: number) {
+    this.curUiState.update((uiState) => {
+      const nextPane = this.createInitialPaneState();
+      if (widthFraction != null && widthFraction > 0) {
+        nextPane.widthFraction = widthFraction;
+      }
+      uiState.paneStates = [...uiState.paneStates, nextPane];
+      return {...uiState};
+    });
+  }
+
+  setLayout(layout?: VisualizerPaneLayout) {
+    this.curUiState.update((uiState) => {
+      if (layout) {
+        return {...uiState, layout: {...layout}};
+      }
+      const next = {...uiState};
+      delete next.layout;
+      return next;
+    });
+  }
+
+  setBaselinePaneIndex(index: number) {
+    this.curUiState.update((uiState) => {
+      if (index > 0) {
+        return {
+          ...uiState,
+          baselinePaneIndex: index,
+        };
+      }
+      const next = {...uiState};
+      delete next.baselinePaneIndex;
+      return next;
+    });
+  }
+
+  setPaneWidthFractions(fractions: readonly number[]) {
+    this.curUiState.update((uiState) => {
+      for (let i = 0; i < uiState.paneStates.length; i++) {
+        if (i < fractions.length && fractions[i] > 0) {
+          uiState.paneStates[i].widthFraction = fractions[i];
+        }
+      }
+      return {...uiState};
+    });
+  }
+
   removePane(paneIndex: number) {
     this.curUiState.update((uiState) => {
       uiState.paneStates.splice(paneIndex, 1);
       if (uiState.paneStates.length === 1) {
         uiState.paneStates[0].widthFraction = 1;
+      } else if (uiState.paneStates.length > 1) {
+        const eq = 1 / uiState.paneStates.length;
+        for (const paneState of uiState.paneStates) {
+          paneState.widthFraction = eq;
+        }
       }
       return {...uiState};
     });
