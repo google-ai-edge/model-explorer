@@ -17,6 +17,8 @@
  */
 
 import {GraphCollection} from '../components/visualizer/common/input_graph';
+import {TensorDecoration} from '../components/visualizer/common/tensor_decoration';
+import {TensorRef} from '../components/visualizer/common/tensor_ref';
 import {
   NodeDataProviderData,
   NodeDataProviderGraphData,
@@ -128,6 +130,19 @@ export declare interface ModelExplorerVisualizer {
   ) => boolean;
 
   setPaneBackground: (color: string | null, paneIndex?: number) => boolean;
+
+  /**
+   * Replaces tensor decorations for paneIndex, or for all panes by
+   * tensor.graphId when omitted ([] clears). A non-empty set switches
+   * ShowOnEdge to "Tensor badges" unless the user chose an item this session.
+   * Emits no tensor events.
+   */
+  setTensorDecorations: (
+    decorations: TensorDecoration[],
+    paneIndex?: number,
+  ) => void;
+
+  setSelectedTensor: (tensor: TensorRef | null, paneIndex?: number) => boolean;
 }
 
 type WithProperties<P> = {
@@ -146,6 +161,8 @@ declare global {
 export * from '../components/visualizer/common/edge_overlays';
 export * from '../components/visualizer/common/input_graph';
 export * from '../components/visualizer/common/sync_navigation';
+export * from '../components/visualizer/common/tensor_decoration';
+export type {TensorRef} from '../components/visualizer/common/tensor_ref';
 export * from '../components/visualizer/common/types';
 export * from '../components/visualizer/common/visualizer_config';
 export * from '../components/visualizer/common/visualizer_ui_state';

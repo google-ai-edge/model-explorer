@@ -78,6 +78,14 @@ if (readModelExplorerGlobal() === undefined) {
 export * from '../components/visualizer/common/edge_overlays';
 export * from '../components/visualizer/common/input_graph';
 export * from '../components/visualizer/common/sync_navigation';
+export type {
+  SelectionDismissedDetail,
+  TensorDecoration,
+  TensorEventDetail,
+  TensorEventSource,
+  TensorHoveredDetail,
+} from '../components/visualizer/common/tensor_decoration';
+export type {TensorRef} from '../components/visualizer/common/tensor_ref';
 export * from '../components/visualizer/common/types';
 export * from '../components/visualizer/common/visualizer_config';
 export * from '../components/visualizer/common/visualizer_ui_state';

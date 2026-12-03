@@ -148,6 +148,36 @@ export class AppService {
   );
   private readonly hostIsolated = inject(ME_HOST_ISOLATED);
   private workerInitialized = false;
+  private edgeTensorModeClaimer?: (
+    paneId: string,
+    paneIndex: number,
+    graphId: string,
+  ) => boolean;
+
+  /**
+   * Registers the per-instance callback used by `PROCESS_GRAPH_REQ` to claim
+   * initial `edgeTensorMode` (promoting pending decorations and auto-switching
+   * ShowOnEdge when applicable).
+   */
+  registerEdgeTensorModeClaimer(
+    claimer: (paneId: string, paneIndex: number, graphId: string) => boolean,
+  ) {
+    this.edgeTensorModeClaimer = claimer;
+  }
+
+  claimInitialEdgeTensorMode(paneId: string, graphId: string): boolean {
+    if (this.edgeTensorModeClaimer !== undefined) {
+      return this.edgeTensorModeClaimer(
+        paneId,
+        this.getPaneIndexById(paneId),
+        graphId,
+      );
+    }
+    return (
+      this.getShowOnEdgeItem(paneId, paneId)?.type ===
+      ShowOnEdgeItemType.TENSOR_BADGES
+    );
+  }
 
   constructor(
     private readonly uiStateService: UiStateService,
@@ -401,6 +431,7 @@ export class AppService {
       flattenLayers,
       keepLayersWithASingleChild: this.config()?.keepLayersWithASingleChild,
       initialLayout,
+      edgeTensorMode: this.claimInitialEdgeTensorMode(paneId, graph.id),
     };
     this.workerService.worker.postMessage(processGraphReq);
   }
@@ -440,6 +471,10 @@ export class AppService {
       flattenLayers,
       keepLayersWithASingleChild: this.config()?.keepLayersWithASingleChild,
       initialLayout,
+      edgeTensorMode: this.claimInitialEdgeTensorMode(
+        paneId,
+        this.paneIdToGraph[paneId].id,
+      ),
     };
     this.workerService.worker.postMessage(processGraphReq);
   }
@@ -1093,6 +1128,7 @@ export class AppService {
       keepLayersWithASingleChild: this.config()?.keepLayersWithASingleChild,
       initialLayout: true,
       replace: true,
+      edgeTensorMode: this.claimInitialEdgeTensorMode(paneId, graph.id),
     };
     this.workerService.worker.postMessage(processGraphReq);
   }

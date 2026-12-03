@@ -36,6 +36,13 @@ import {
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {
+  SelectionDismissedDetail,
+  TensorDecoration,
+  TensorEventDetail,
+  TensorHoveredDetail,
+} from '../components/visualizer/common/tensor_decoration';
+import {TensorRef} from '../components/visualizer/common/tensor_ref';
+import {
   ME_HOST_ISOLATED,
   nonEmptyString,
   readModelExplorerGlobal,
@@ -166,6 +173,15 @@ export class Wrapper {
 
   /** Triggered when the double clicked node is changed. */
   doubleClickedNodeChanged = output<NodeInfo>();
+
+  /** Triggered when a user selects a tensor via badge, picker, or terminal stub. */
+  tensorSelected = output<TensorEventDetail>();
+
+  /** Triggered when pointer/keyboard hover enters or leaves a tensor. */
+  tensorHovered = output<TensorHoveredDetail>();
+
+  /** Triggered when the user dismisses active selection via background click or Escape. */
+  selectionDismissed = output<SelectionDismissedDetail>();
 
   visualizer = viewChild(ModelGraphVisualizer);
 
@@ -374,6 +390,30 @@ export class Wrapper {
   setPaneBackground = (color: string | null, paneIndex = 0): boolean => {
     return this.ngZone.run(
       () => this.visualizer()?.setPaneBackground(color, paneIndex) ?? false,
+    );
+  };
+
+  /**
+   * Replaces tensor decorations for paneIndex, or for all panes by
+   * tensor.graphId when omitted ([] clears). A non-empty set switches
+   * ShowOnEdge to "Tensor badges" unless the user chose an item this session.
+   * Emits no tensor events.
+   */
+  @Input()
+  setTensorDecorations = (
+    decorations: TensorDecoration[],
+    paneIndex?: number,
+  ): void => {
+    this.ngZone.run(() => {
+      this.visualizer()?.setTensorDecorations(decorations, paneIndex);
+    });
+  };
+
+  /** Sets or clears (`null`) the selected tensor without dispatching tensor events. */
+  @Input()
+  setSelectedTensor = (tensor: TensorRef | null, paneIndex = 0): boolean => {
+    return this.ngZone.run(
+      () => this.visualizer()?.setSelectedTensor(tensor, paneIndex) ?? false,
     );
   };
 }

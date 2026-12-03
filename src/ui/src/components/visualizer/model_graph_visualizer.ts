@@ -31,6 +31,7 @@ import {PaneRendererRegistry} from './pane_renderer_registry';
 import {PaneViewportService} from './pane_viewport_service';
 import {SplitPanesContainer} from './split_panes_container';
 import {SyncNavigationService} from './sync_navigation_service';
+import {TensorDecorationService} from './tensor_decoration_service';
 import {TitleBar} from './title_bar';
 import {UiStateService} from './ui_state_service';
 import {VisualizerThemeService} from './visualizer_theme_service';
@@ -59,6 +60,7 @@ import {WorkerService} from './worker_service';
     PaneRendererRegistry,
     PaneViewportService,
     SyncNavigationService,
+    TensorDecorationService,
     UiStateService,
     VisualizerThemeService,
     WorkerService,

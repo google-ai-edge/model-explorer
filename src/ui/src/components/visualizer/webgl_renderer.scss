@@ -96,9 +96,14 @@
   }
 
   .group-node-icon-tooltip,
-  .io-picker-tooltip {
+  .io-picker-tooltip,
+  .tensor-badge-tooltip {
     position: absolute;
     z-index: 50;
+  }
+
+  .tensor-badge-tooltip {
+    pointer-events: none;
   }
 
   .subgraph-indicator-menu-trigger,

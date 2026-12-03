@@ -36,8 +36,12 @@ attribute vec4 endPoints;
 attribute vec4 targetEndPoints;
 attribute vec3 color;
 attribute float yOffset;
+attribute float dashed;
+attribute float curveDistanceOffset;
 
 varying vec3 vColor;
+varying float vDashed;
+varying float vAlongSegment;
 
 float atan2(in float y, in float x) {
   bool s = (abs(x) > abs(y));
@@ -46,6 +50,7 @@ float atan2(in float y, in float x) {
 
 void main() {
   vColor = color;
+  vDashed = dashed;
 
   vec3 pos = position;
 
@@ -65,6 +70,7 @@ void main() {
   float endY = curEndY + (targetEndY - curEndY) * progress;
 
   float length = distance(vec2(startX, startY), vec2(endX, endY));
+  vAlongSegment = curveDistanceOffset + step(0.0, pos.z) * length;
   pos.x = (step(0.0, pos.x) * 2.0 - 1.0) * (edgeWidth / 2.0);
   pos.z = (step(0.0, pos.z) * 2.0 - 1.0) * (length / 2.0);
 
@@ -89,8 +95,13 @@ const EDGE_SEGMENT_FRAGMENT_SHADER = `
 precision highp float;
 
 varying vec3 vColor;
+varying float vDashed;
+varying float vAlongSegment;
 
 void main() {
+  if (vDashed > 0.5 && mod(vAlongSegment, 8.0) > 4.5) {
+    discard;
+  }
   gl_FragColor = vec4(vColor, 1.0);
 }
 `;
@@ -193,10 +204,12 @@ export class WebglEdges {
   private originalColors: number[] = [];
   private originalYOffsets: number[] = [];
   private originalArrowHeadYOffsets: number[] = [];
+  private originalDashed: number[] = [];
   private lastColorUpdateEdgeSegments: EdgeSegment[] = [];
   private lastColorUpdateArrowHeads: ArrowHead[] = [];
   private lastYOffsetsUpdateEdgeSegments: EdgeSegment[] = [];
   private lastYOffsetsUpdateArrowHeads: ArrowHead[] = [];
+  private lastDashedUpdateEdgeSegments: EdgeSegment[] = [];
 
   constructor(
     private readonly edgeWidth: number,
@@ -242,7 +255,13 @@ export class WebglEdges {
 
   generateMesh(
     color: WebglColor,
-    edges: Array<{edge: ModelEdge; index: number}>,
+    edges: Array<{
+      edge: ModelEdge;
+      index: number;
+      dashed?: boolean;
+      color?: WebglColor;
+      yOffset?: number;
+    }>,
     modelGraph: ModelGraph,
     forceNoAnimation = false,
   ) {
@@ -259,6 +278,8 @@ export class WebglEdges {
     const targetLastSegmentEndPoints: number[] = [];
     const colors: number[] = [];
     const yOffsets: number[] = [];
+    const dashedValues: number[] = [];
+    const curveDistanceOffsets: number[] = [];
     const arrowHeadYOffsets: number[] = [];
     const arrowHeadColors: number[] = [];
 
@@ -268,16 +289,23 @@ export class WebglEdges {
 
     let segmentIndex = 0;
     let edgeIndex = 0;
-    for (const {edge, index} of edges) {
+    for (const {
+      edge,
+      index,
+      dashed = false,
+      color: edgeColor,
+      yOffset: edgeYOffset,
+    } of edges) {
+      const resolvedColor = edgeColor ?? color;
       const points = edge.curvePoints || [];
       const fromNode = modelGraph.nodesById[edge.fromNodeId];
-      const toNode = modelGraph.nodesById[edge.toNodeId];
-      const nodeGlobalX = fromNode.globalX || 0;
-      const nodeGlobalY = fromNode.globalY || 0;
+      const nodeGlobalX = fromNode?.globalX || 0;
+      const nodeGlobalY = fromNode?.globalY || 0;
+      let cumulativeDist = 0;
       for (let i = 0; i < points.length - 1; i++) {
         const startPt = points[i];
         const endPt = points[i + 1];
-        const segmentId = `${fromNode.id}__${toNode.id}___${i}`;
+        const segmentId = `${edge.fromNodeId}__${edge.toNodeId}___${i}`;
         const curEndpoints = [
           startPt.x + nodeGlobalX,
           startPt.y + nodeGlobalY,
@@ -285,10 +313,19 @@ export class WebglEdges {
           endPt.y + nodeGlobalY,
         ];
         const savedCurEndpoints = [...curEndpoints];
+        curveDistanceOffsets.push(cumulativeDist);
+        cumulativeDist += Math.hypot(
+          savedCurEndpoints[2] - savedCurEndpoints[0],
+          savedCurEndpoints[3] - savedCurEndpoints[1],
+        );
 
         // Move the last segment inward a little bit so that it doesn't go out
         // of the arrowhead.
-        if (i === points.length - 2 && points.length >= 2) {
+        if (
+          this.arrowScale > 0 &&
+          i === points.length - 2 &&
+          points.length >= 2
+        ) {
           const f = Math.atan2(endPt.y - startPt.y, endPt.x - startPt.x);
           curEndpoints[2] -= (Math.cos(f) * ARROW_HEIGHT * this.arrowScale) / 2;
           curEndpoints[3] -= (Math.sin(f) * ARROW_HEIGHT * this.arrowScale) / 2;
@@ -306,8 +343,9 @@ export class WebglEdges {
         }
         targetEndPoints.push(...curEndpoints);
 
-        yOffsets.push(index * WEBGL_ELEMENT_Y_FACTOR);
-        colors.push(color.r, color.g, color.b);
+        yOffsets.push(edgeYOffset ?? index * WEBGL_ELEMENT_Y_FACTOR);
+        colors.push(resolvedColor.r, resolvedColor.g, resolvedColor.b);
+        dashedValues.push(dashed ? 1 : 0);
         newSavedEdgeSegments[segmentId] = {
           endPoints: curEndpoints,
           index: segmentIndex,
@@ -319,7 +357,7 @@ export class WebglEdges {
         this.savedEdges[edge.id].push(newSavedEdgeSegments[segmentId]);
 
         // Arrowheads.
-        if (i === points.length - 2) {
+        if (this.arrowScale > 0 && i === points.length - 2) {
           const arrowHeadId = edge.id;
           const curLastSegmentEndpoints = savedCurEndpoints;
           const savedArrowHead = this.savedArrowHeads[arrowHeadId];
@@ -335,9 +373,14 @@ export class WebglEdges {
           targetLastSegmentEndPoints.push(...curLastSegmentEndpoints);
 
           arrowHeadYOffsets.push(
-            index * WEBGL_ELEMENT_Y_FACTOR + WEBGL_ELEMENT_Y_FACTOR / 2,
+            (edgeYOffset ?? index * WEBGL_ELEMENT_Y_FACTOR) +
+              WEBGL_ELEMENT_Y_FACTOR / 2,
           );
-          arrowHeadColors.push(color.r, color.g, color.b);
+          arrowHeadColors.push(
+            resolvedColor.r,
+            resolvedColor.g,
+            resolvedColor.b,
+          );
           newSavedArrowHeads[arrowHeadId] = {
             index: edgeIndex,
             lastSegmentEndPoints: curLastSegmentEndpoints,
@@ -354,6 +397,7 @@ export class WebglEdges {
     this.originalColors = colors;
     this.originalYOffsets = yOffsets;
     this.originalArrowHeadYOffsets = arrowHeadYOffsets;
+    this.originalDashed = dashedValues;
 
     // Geo for edge segments.
     const geometry = new THREE.InstancedBufferGeometry().copy(this.planeGeo);
@@ -374,8 +418,24 @@ export class WebglEdges {
       'yOffset',
       new THREE.InstancedBufferAttribute(new Float32Array(yOffsets), 1),
     );
+    geometry.setAttribute(
+      'dashed',
+      new THREE.InstancedBufferAttribute(new Float32Array(dashedValues), 1),
+    );
+    geometry.setAttribute(
+      'curveDistanceOffset',
+      new THREE.InstancedBufferAttribute(
+        new Float32Array(curveDistanceOffsets),
+        1,
+      ),
+    );
     this.edgesMesh = new THREE.Mesh(geometry, this.material);
     this.edgesMesh.frustumCulled = false;
+
+    if (arrowHeadYOffsets.length === 0) {
+      this.arrowHeadsMesh = undefined;
+      return;
+    }
 
     // Geo for arrowheads.
     const arrowHeadGeometry = new THREE.InstancedBufferGeometry().copy(
@@ -409,6 +469,37 @@ export class WebglEdges {
     );
     this.arrowHeadsMesh = new THREE.Mesh(arrowHeadGeometry, this.arrowHeadMat);
     this.arrowHeadsMesh.frustumCulled = false;
+  }
+
+  /** Updates the per-instance `dashed` attribute for the given edge IDs. */
+  updateDashed(edgeIds: string[], dashed: boolean) {
+    if (!this.edgesMesh || edgeIds.length === 0) {
+      return;
+    }
+    const dashedAttr = this.edgesMesh.geometry.getAttribute('dashed');
+    const value = dashed ? 1 : 0;
+    for (const edgeId of edgeIds) {
+      for (const segment of this.savedEdges[edgeId] || []) {
+        dashedAttr.setX(segment.index, value);
+        this.lastDashedUpdateEdgeSegments.push(segment);
+      }
+    }
+    dashedAttr.needsUpdate = true;
+  }
+
+  /** Restores per-instance `dashed` values modified by `updateDashed()`. */
+  restoreDashed() {
+    if (!this.edgesMesh) {
+      return;
+    }
+    if (this.lastDashedUpdateEdgeSegments.length > 0) {
+      const dashedAttr = this.edgesMesh.geometry.getAttribute('dashed');
+      for (const segment of this.lastDashedUpdateEdgeSegments) {
+        dashedAttr.setX(segment.index, this.originalDashed[segment.index] ?? 0);
+      }
+      dashedAttr.needsUpdate = true;
+    }
+    this.lastDashedUpdateEdgeSegments = [];
   }
 
   updateColors(edgeIds: string[], color: WebglColor) {

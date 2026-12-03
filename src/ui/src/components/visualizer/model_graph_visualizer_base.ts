@@ -42,6 +42,13 @@ import {GLOBAL_KEY} from './common/consts';
 import {Graph, GraphCollection} from './common/input_graph';
 import {ModelGraph, OpNode} from './common/model_graph';
 import {
+  SelectionDismissedDetail,
+  TensorDecoration,
+  TensorEventDetail,
+  TensorHoveredDetail,
+} from './common/tensor_decoration';
+import {TensorRef} from './common/tensor_ref';
+import {
   CommandType,
   ModelGraphProcessedEvent,
   NodeAttributePairs,
@@ -73,6 +80,7 @@ import {
   SetPaneViewportOptions,
 } from './pane_viewport_types';
 import {SyncNavigationService} from './sync_navigation_service';
+import {TensorDecorationService} from './tensor_decoration_service';
 import {ThreejsService} from './threejs_service';
 import {UiStateService} from './ui_state_service';
 import {VisualizerThemeService} from './visualizer_theme_service';
@@ -141,6 +149,16 @@ export abstract class ModelGraphVisualizerBase
   /** Triggered when the node styler dialog is opened. */
   @Output() readonly nodeStylerOpened = new EventEmitter<void>();
 
+  /** Triggered when a user selects a tensor via badge, picker, or terminal stub. */
+  @Output() readonly tensorSelected = new EventEmitter<TensorEventDetail>();
+
+  /** Triggered when pointer/keyboard hover enters or leaves a tensor. */
+  @Output() readonly tensorHovered = new EventEmitter<TensorHoveredDetail>();
+
+  /** Triggered when the user dismisses active selection via background click or Escape. */
+  @Output() readonly selectionDismissed =
+    new EventEmitter<SelectionDismissedDetail>();
+
   curProcessedModelGraph?: ModelGraph;
   ready = false;
   readonly isWebGlAvailable = isWebGlAvailable();
@@ -160,6 +178,7 @@ export abstract class ModelGraphVisualizerBase
   readonly nodeStylerService = inject(NodeStylerService);
   readonly visualizerThemeService = inject(VisualizerThemeService);
   readonly paneViewportService = inject(PaneViewportService);
+  readonly tensorDecorationService = inject(TensorDecorationService);
   private readonly hostIsolated = inject(ME_HOST_ISOLATED);
   private isActiveInstance = !this.hostIsolated;
   private windowMessageListenerAttached = false;
@@ -316,6 +335,24 @@ export abstract class ModelGraphVisualizerBase
         this.syncNavigationModeChanged.next(event);
       });
 
+    this.tensorDecorationService.tensorSelected$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((detail) => {
+        this.tensorSelected.emit(detail);
+      });
+
+    this.tensorDecorationService.tensorHovered$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((detail) => {
+        this.tensorHovered.emit(detail);
+      });
+
+    this.tensorDecorationService.selectionDismissed$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((detail) => {
+        this.selectionDismissed.emit(detail);
+      });
+
     this.initThreejs();
 
     // Data and functions needed for testing.
@@ -339,6 +376,7 @@ export abstract class ModelGraphVisualizerBase
       if (!changes['graphCollections'].isFirstChange()) {
         this.appService.reset();
         this.uiStateService.reset();
+        this.tensorDecorationService.reset();
         this.cleanUp();
         this.initInternal();
       }
@@ -381,6 +419,28 @@ export abstract class ModelGraphVisualizerBase
         }
         this.nodeSearchTriggered.emit();
         this.appService.searchKeyClicked.next({});
+      }
+    }
+    // Press "Escape" to dismiss active tensor selection or open picker in the
+    // selected pane (skip if already handled by `#tensor-picker` or nothing active).
+    else if (event.key === 'Escape') {
+      if (!event.defaultPrevented && !inInputElement()) {
+        const selectedPane =
+          this.appService.getSelectedPane() ?? this.appService.panes()[0];
+        const hasActiveState = (paneId: string) =>
+          this.tensorDecorationService.getSelectedTensor(paneId) != null ||
+          this.tensorDecorationService.hasOpenPicker(paneId);
+        const targetPane =
+          selectedPane && hasActiveState(selectedPane.id)
+            ? selectedPane
+            : this.appService.panes().find((pane) => hasActiveState(pane.id));
+        if (targetPane) {
+          const paneIndex = this.appService.getPaneIndexById(targetPane.id);
+          this.tensorDecorationService.emitUserSelectionDismissed({
+            paneIndex: paneIndex >= 0 ? paneIndex : 0,
+            trigger: 'escape',
+          });
+        }
       }
     }
   }
@@ -784,6 +844,24 @@ export abstract class ModelGraphVisualizerBase
   /** Overrides the pane WebGL background color (`#rrggbb`) or resets (`null`). */
   setPaneBackground(color: string | null, paneIndex = 0): boolean {
     return this.paneViewportService.setPaneBackground(color, paneIndex);
+  }
+
+  /**
+   * Replaces tensor decorations for paneIndex, or for all panes by
+   * tensor.graphId when omitted ([] clears). A non-empty set switches
+   * ShowOnEdge to "Tensor badges" unless the user chose an item this session.
+   * Emits no tensor events.
+   */
+  setTensorDecorations(
+    decorations: readonly TensorDecoration[],
+    paneIndex?: number,
+  ): void {
+    this.tensorDecorationService.setTensorDecorations(decorations, paneIndex);
+  }
+
+  /** Programmatically sets or clears (`null`) the selected tensor without emitting events. */
+  setSelectedTensor(tensor: TensorRef | null, paneIndex = 0): boolean {
+    return this.tensorDecorationService.setSelectedTensor(tensor, paneIndex);
   }
 
   get hasNoGraphs(): boolean {

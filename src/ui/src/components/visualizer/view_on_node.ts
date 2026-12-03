@@ -54,6 +54,7 @@ import {
 } from './common/types';
 import {getRunName} from './common/utils';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
+import {TensorDecorationService} from './tensor_decoration_service';
 
 interface ShowOnNodeItem {
   type: string;
@@ -79,6 +80,7 @@ const ALL_SHOW_ON_NODE_ITEM_TYPES: ShowOnNodeItemType[] = [
 const ALL_SHOW_ON_EDGE_ITEM_TYPES: ShowOnEdgeItemType[] = [
   ShowOnEdgeItemType.OFF,
   ShowOnEdgeItemType.TENSOR_SHAPE,
+  ShowOnEdgeItemType.TENSOR_BADGES,
   ShowOnEdgeItemType.SOURCE_NODE_ATTR,
   ShowOnEdgeItemType.TARGET_NODE_ATTR,
   ShowOnEdgeItemType.OUTPUT_METADATA,
@@ -297,7 +299,14 @@ export class ViewOnNode {
     this.saveShowOnNodeItemsToLocalStorage();
   }
 
+  private readonly tensorDecorationService = inject(TensorDecorationService, {
+    optional: true,
+  });
+
   handleSetShowOnEdge(checked: boolean, item: ShowOnEdgeItem) {
+    if (!this.inPopup && this.rendererId === this.paneId) {
+      this.tensorDecorationService?.markUserExplicitShowOnEdge(this.paneId);
+    }
     this.appService.setShowOnEdge(
       this.paneId,
       this.rendererId,

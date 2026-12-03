@@ -83,6 +83,7 @@ import {
   RendererInfo,
   SelectedNodeInfo,
   ShowOnEdgeItemData,
+  ShowOnEdgeItemType,
   ShowOnNodeItemData,
   WebglColor,
 } from './common/types';
@@ -123,6 +124,8 @@ import {SplitPaneService} from './split_pane_service';
 import {SubgraphSelectionService} from './subgraph_selection_service';
 import {SvgTextRendererService} from './svg_text_renderer_service';
 import {SyncNavigationService} from './sync_navigation_service';
+import {TensorDecorationService} from './tensor_decoration_service';
+import {TensorPicker, TensorPickerRow} from './tensor_picker';
 import {ThreejsService} from './threejs_service';
 import {UiStateService} from './ui_state_service';
 import {
@@ -132,6 +135,10 @@ import {
 import {WebglEdges} from './webgl_edges';
 import {WebglRendererAttrsTableService} from './webgl_renderer_attrs_table_service';
 import {WebglRendererEdgeOverlaysService} from './webgl_renderer_edge_overlays_service';
+import {
+  RenderedTensorBadgeEntry,
+  WebglRendererEdgeTensorsService,
+} from './webgl_renderer_edge_tensors_service';
 import {WebglRendererEdgeTextsService} from './webgl_renderer_edge_texts_service';
 import {
   DEFAULT_DELETE_NODES_BORDER_COLOR,
@@ -207,12 +214,14 @@ interface RenderGraphOptions {
     MatIconModule,
     MatMenuModule,
     MatTooltipModule,
+    TensorPicker,
   ],
   providers: [
     SvgTextRendererService,
     WebglRendererAttrsTableService,
     WebglRendererEdgeTextsService,
     WebglRendererEdgeOverlaysService,
+    WebglRendererEdgeTensorsService,
     WebglRendererIdenticalLayerService,
     WebglRendererIoHighlightService,
     WebglRendererIoTracingService,
@@ -262,6 +271,8 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   groupNodeIconMatTooltip!: MatTooltip;
   @ViewChild('ioPickerMatTooltip', {static: false})
   ioPickerMatTooltip!: MatTooltip;
+  @ViewChild('tensorBadgeMatTooltip', {static: false})
+  tensorBadgeMatTooltip?: MatTooltip;
   @ViewChild('moreActionsMenuTrigger', {static: true})
   moreActionsMenuTrigger!: MatMenuTrigger;
   @ViewChild('rangeZoomDragArea', {static: true})
@@ -276,6 +287,18 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   readonly visualizerThemeService = inject(VisualizerThemeService);
   private readonly hostIsolated = inject(ME_HOST_ISOLATED);
   private readonly paneRendererRegistry = inject(PaneRendererRegistry);
+  private readonly tensorDecorationService = inject(TensorDecorationService, {
+    optional: true,
+  });
+  readonly webglRendererEdgeTensorsService = inject(
+    WebglRendererEdgeTensorsService,
+  );
+  tensorPickerOpen = false;
+  tensorPickerLeft = 0;
+  tensorPickerTop = 0;
+  tensorPickerHeading = '';
+  tensorPickerRows: readonly TensorPickerRow[] = [];
+  private tensorPickerBundleSize = 0;
   private lastAppliedTheme?: string;
   private lastAppliedThemeRevision?: number;
   private readonly mouseMoveListener = (e: MouseEvent) => {
@@ -317,6 +340,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   ioPickerWidth = 0;
   ioPickerHeight = 0;
   ioPickerTooltip = '';
+
+  tensorBadgeTop = -1000;
+  tensorBadgeLeft = -1000;
+  tensorBadgeWidth = 0;
+  tensorBadgeHeight = 0;
+  tensorBadgeTooltip = '';
+  tensorBadgeTooltipPosition: 'above' | 'below' = 'above';
 
   subgraphIndicatorTop = -1000;
   subgraphIndicatorLeft = -1000;
@@ -363,7 +393,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.visualizerThemeService,
   );
   private readonly subgraphIndicatorIcons = new WebglTexts(this.threejsService);
-  private readonly edges = new WebglEdges(EDGE_WIDTH);
+  readonly edges = new WebglEdges(EDGE_WIDTH);
   readonly texts = new WebglTexts(this.threejsService);
   private readonly mousePos = new THREE.Vector2();
   private readonly syncNavigationRelatedNodesHighlights!: WebglRendererHighlightNodesService;
@@ -496,6 +526,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.webglRendererAttrsTableService.init(this);
     this.webglRendererEdgeTextsService.init(this);
     this.webglRendererEdgeOverlaysService.init(this);
+    this.webglRendererEdgeTensorsService.init(this);
     this.webglRendererIdenticalLayerService.init(this);
     this.webglRendererIoHighlightService.init(this);
     this.webglRendererIoTracingService.init(this);
@@ -651,6 +682,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
       this.webglRendererEdgeOverlaysService.updateOverlaysData();
       this.updateNodesStyles();
+      this.webglRendererEdgeTensorsService.renderEdgeTensors(
+        new Set(this.renderedEdgeIdsToHide),
+        /* restyleOnly= */ true,
+      );
       this.webglRendererThreejsService.render();
 
       // Trigger a navigation sync request (if enabled).
@@ -741,6 +776,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
         this.updateNodesStyles();
         this.renderDiffHighlights();
+        this.webglRendererEdgeTensorsService.renderEdgeTensors(
+          new Set(this.renderedEdgeIdsToHide),
+        );
         this.webglRendererThreejsService.render();
       }
     });
@@ -761,14 +799,69 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       ) {
         return;
       }
+      const wasEdgeTensorMode = this.isEdgeTensorMode();
       this.curShowOnEdgeItem = showOnEdgeItem;
+      const nowEdgeTensorMode = this.isEdgeTensorMode();
+      if (!nowEdgeTensorMode) {
+        this.closeTensorPicker();
+      }
+      if (wasEdgeTensorMode !== nowEdgeTensorMode) {
+        this.webglRendererEdgeTensorsService.invalidatePlacementCache();
+        if (this.curModelGraph) {
+          this.sendRelayoutGraphRequest(this.selectedNodeId);
+          return;
+        }
+      }
       this.renderGraph();
       this.webglRendererIoHighlightService.updateIncomingAndOutgoingHighlights();
       this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
       this.updateNodesStyles();
       this.renderDiffHighlights();
+      this.webglRendererEdgeTensorsService.renderEdgeTensors(
+        new Set(this.renderedEdgeIdsToHide),
+        /* restyleOnly= */ true,
+      );
       this.webglRendererThreejsService.render();
     });
+
+    // Re-render edge tensor badges when decorations or selected tensor change.
+    effect(() => {
+      if (!this.tensorDecorationService) {
+        return;
+      }
+      const paneIndex = this.appService.getPaneIndexById(this.paneId);
+      this.tensorDecorationService.getDecorationsForPane(
+        this.paneId,
+        paneIndex,
+        this.curModelGraph?.id,
+      );
+      this.tensorDecorationService.getSelectedTensor(this.paneId);
+
+      untracked(() => {
+        if (
+          !this.curModelGraph ||
+          !this.webglRendererThreejsService.camera ||
+          !this.isEdgeTensorMode()
+        ) {
+          return;
+        }
+        this.webglRendererEdgeTensorsService.renderEdgeTensors(
+          new Set(this.renderedEdgeIdsToHide),
+          /* restyleOnly= */ true,
+        );
+        this.webglRendererThreejsService.render();
+      });
+    });
+
+    this.tensorDecorationService?.selectionDismissed$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((detail) => {
+        if (
+          detail.paneIndex === this.appService.getPaneIndexById(this.paneId)
+        ) {
+          this.closeTensorPicker();
+        }
+      });
 
     // Handle input/output highlight visibility changes.
     effect(() => {
@@ -786,6 +879,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.curHiddenOutputIds = {...newHiddenOutputIds};
         this.webglRendererIoHighlightService.updateIncomingAndOutgoingHighlights();
         this.updateNodesStyles();
+        this.webglRendererEdgeTensorsService.renderEdgeTensors(
+          new Set(this.renderedEdgeIdsToHide),
+          /* restyleOnly= */ true,
+        );
         this.webglRendererThreejsService.render();
       }
     });
@@ -941,7 +1038,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     if (!this.inPopup) {
       this.curShowOnNodeItemTypes =
         this.appService.getSavedShowOnNodeItemTypes();
-      this.curShowOnEdgeItem = this.appService.getSavedShowOnEdgeItem();
+      this.curShowOnEdgeItem =
+        this.appService.getShowOnEdgeItem(this.paneId, this.rendererId) ??
+        this.appService.getSavedShowOnEdgeItem();
     }
 
     this.webglRendererThreejsService.setupZoomAndPan(
@@ -965,6 +1064,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     const initGraphFn = (nodeIdToZoomInto?: string) => {
       this.updateNodesAndEdgesToRender();
       this.renderGraph();
+      this.webglRendererEdgeTensorsService.renderEdgeTensors(
+        new Set(this.renderedEdgeIdsToHide),
+      );
       this.webglRendererThreejsService.zoomFitGraph(0.9, 0);
 
       const pane = this.appService.getPaneById(this.paneId);
@@ -1162,6 +1264,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
 
     this.webglRendererIoHighlightService.updateIncomingAndOutgoingHighlights();
     this.updateNodesStyles();
+    this.webglRendererEdgeTensorsService.renderEdgeTensors(
+      new Set(this.renderedEdgeIdsToHide),
+      /* restyleOnly= */ true,
+    );
     this.webglRendererThreejsService.render();
   }
 
@@ -1319,6 +1425,8 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.setHoveredNodeId('');
     this.updateNodesStyles();
     this.handleHoveredGroupNodeIconChanged();
+    this.webglRendererEdgeTensorsService.clearHover();
+    this.handleHoveredTensorBadgeChanged(undefined);
     this.webglRendererThreejsService.render();
   }
 
@@ -1538,6 +1646,34 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   }
 
   handleClickOnGraph(shiftDown: boolean): void {
+    // Badge wins over node on click when edge tensor badges are active.
+    const badgeResult =
+      this.webglRendererEdgeTensorsService.handleClickOnHoveredBadge();
+    if (badgeResult) {
+      if (badgeResult.kind === 'disabled') {
+        return;
+      }
+      if (badgeResult.kind === 'single') {
+        this.closeTensorPicker();
+        this.tensorDecorationService?.emitUserTensorSelected(
+          badgeResult.detail,
+        );
+        return;
+      }
+      this.handleHoveredTensorBadgeChanged(undefined);
+      this.openTensorPicker(
+        badgeResult.rows,
+        badgeResult.badgeLeftScreenX,
+        badgeResult.badgeRightScreenX,
+        badgeResult.screenPos.y,
+        badgeResult.entry.members.length,
+        badgeResult.entry.heading ?? '',
+      );
+      return;
+    }
+
+    this.closeTensorPicker();
+
     // Click on a node.
     if (this.hoveredNodeId) {
       const node = this.curModelGraph.nodesById[this.hoveredNodeId];
@@ -1547,10 +1683,117 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         }
       }
     }
-    // Click on empty space.
-    else {
+    // Click on empty space (exclude renderer chrome overlays: group-node icon,
+    // io-picker, and subgraph indicator).
+    else if (
+      this.hoveredGroupNodeIconId === '' &&
+      this.hoveredIoPickerId === '' &&
+      this.hoveredSubgraphIndicatorId === ''
+    ) {
       this.handleSelectNode('');
+      if (this.isEdgeTensorMode()) {
+        this.tensorDecorationService?.emitUserSelectionDismissed({
+          paneIndex: this.appService.getPaneIndexById(this.paneId),
+          trigger: 'background',
+        });
+      }
     }
+  }
+
+  handleTensorPickerRowSelected(row: TensorPickerRow): void {
+    this.closeTensorPicker();
+    this.tensorDecorationService?.emitUserTensorSelected({
+      tensor: {...row.ref},
+      paneIndex: this.appService.getPaneIndexById(this.paneId),
+      source: 'picker',
+      bundleSize: this.tensorPickerBundleSize,
+    });
+  }
+
+  handleTensorPickerRowHovered(row: TensorPickerRow | null): void {
+    this.webglRendererEdgeTensorsService.setHoveredTensor(row ? row.ref : null);
+  }
+
+  handleTensorPickerDismissed(reason: 'escape' | 'outside'): void {
+    this.closeTensorPicker();
+    if (reason === 'escape') {
+      this.tensorDecorationService?.emitUserSelectionDismissed({
+        paneIndex: this.appService.getPaneIndexById(this.paneId),
+        trigger: 'escape',
+      });
+    }
+  }
+
+  private openTensorPicker(
+    rows: readonly TensorPickerRow[],
+    badgeLeft: number,
+    badgeRight: number,
+    top: number,
+    bundleSize: number,
+    heading: string,
+  ): void {
+    const pickerWidth = 360;
+    const pickerGap = 6;
+    const edgeMargin = 8;
+    const containerRect = this.container.nativeElement.getBoundingClientRect();
+
+    let finalLeft = badgeRight + pickerGap;
+    if (
+      containerRect.width > 0 &&
+      finalLeft + pickerWidth > containerRect.width
+    ) {
+      finalLeft = badgeLeft - pickerWidth - pickerGap;
+    }
+    finalLeft = Math.max(edgeMargin, finalLeft);
+    if (containerRect.width > 0) {
+      finalLeft = Math.min(
+        finalLeft,
+        Math.max(edgeMargin, containerRect.width - pickerWidth - edgeMargin),
+      );
+    }
+
+    const estimatedHeight = Math.min(
+      312,
+      (heading ? 32 : 8) + rows.length * 46,
+    );
+    let finalTop = Math.max(edgeMargin, top);
+    if (containerRect.height > 0) {
+      finalTop = Math.min(
+        finalTop,
+        Math.max(
+          edgeMargin,
+          containerRect.height - estimatedHeight - edgeMargin,
+        ),
+      );
+    }
+
+    this.tensorPickerRows = rows;
+    this.tensorPickerLeft = finalLeft;
+    this.tensorPickerTop = finalTop;
+    this.tensorPickerHeading = heading;
+    this.tensorPickerBundleSize = bundleSize;
+    this.tensorPickerOpen = true;
+    this.tensorDecorationService?.setPickerOpen(this.paneId, true);
+    this.changeDetectorRef.markForCheck();
+  }
+
+  private closeTensorPicker(): void {
+    if (!this.tensorPickerOpen) {
+      return;
+    }
+    this.tensorPickerOpen = false;
+    this.tensorPickerHeading = '';
+    this.tensorPickerRows = [];
+    this.tensorDecorationService?.setPickerOpen(this.paneId, false);
+    this.webglRendererEdgeTensorsService.setHoveredTensor(null);
+    this.changeDetectorRef.markForCheck();
+  }
+
+  isEdgeTensorMode(): boolean {
+    return (
+      !this.inPopup &&
+      this.curShowOnEdgeItem?.type === ShowOnEdgeItemType.TENSOR_BADGES
+    );
   }
 
   handleMouseEnterGroupNodeIcon() {
@@ -1643,6 +1886,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         noNodeShake,
         select,
         config: this.appService.config(),
+        edgeTensorMode: this.isEdgeTensorMode(),
       };
       this.workerService.worker.postMessage(req);
     }
@@ -1679,6 +1923,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       forRestoringSnapshotAfterTogglingFlattenLayers,
       triggerNavigationSync,
       config: this.appService.config(),
+      edgeTensorMode: this.isEdgeTensorMode(),
     };
     this.workerService.worker.postMessage(req);
   }
@@ -1743,6 +1988,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     );
     if (this.appService.config()?.svgTextRenderer === true) {
       this.setSvgTextsVisible(progress === 0);
+    }
+    this.webglRendererEdgeTensorsService.setVisible(progress === 0);
+    if (progress !== 0 && this.tensorBadgeTooltip !== '') {
+      this.handleHoveredTensorBadgeChanged(undefined);
     }
   }
 
@@ -2081,6 +2330,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
     this.updateNodesStyles();
     this.renderDiffHighlights();
+    this.webglRendererEdgeTensorsService.renderEdgeTensors(
+      new Set(this.renderedEdgeIdsToHide),
+    );
     this.webglRendererThreejsService.render();
 
     if (!this.inPopup) {
@@ -2126,6 +2378,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.webglRendererEdgeOverlaysService.updateOverlaysEdges();
     this.updateNodesStyles();
     this.renderDiffHighlights();
+    this.webglRendererEdgeTensorsService.renderEdgeTensors(
+      new Set(this.renderedEdgeIdsToHide),
+    );
     if (rectToZoomFit) {
       const zoomFitFn = () => {
         this.webglRendererThreejsService.zoomFit(
@@ -2193,6 +2448,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     else {
       this.renderGraph();
       this.updateNodesStyles();
+      this.webglRendererEdgeTensorsService.renderEdgeTensors(
+        new Set(this.renderedEdgeIdsToHide),
+      );
       this.webglRendererThreejsService.render();
     }
   }
@@ -2229,6 +2487,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
       this.updateNodesStyles();
       this.renderDiffHighlights();
+      this.webglRendererEdgeTensorsService.renderEdgeTensors(
+        new Set(this.renderedEdgeIdsToHide),
+      );
       this.webglRendererThreejsService.render();
 
       if (!this.inPopup) {
@@ -2278,6 +2539,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       all,
       ts: Date.now(),
       config: this.appService.config(),
+      edgeTensorMode: this.isEdgeTensorMode(),
     };
     this.workerService.worker.postMessage(req);
   }
@@ -2357,6 +2619,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
     this.updateNodesStyles(options);
     this.renderDiffHighlights();
+    this.webglRendererEdgeTensorsService.invalidatePlacementCache();
+    this.webglRendererEdgeTensorsService.renderEdgeTensors(
+      new Set(this.renderedEdgeIdsToHide),
+    );
     this.webglRendererThreejsService.render();
   }
 
@@ -2939,6 +3205,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     if (!options?.skipReRenderEdges) {
       this.edges.updateAnimationProgress(t);
     }
+    this.webglRendererEdgeTensorsService.updateAnimationProgress(t);
   }
 
   private handleMouseMove(event: MouseEvent) {
@@ -2995,6 +3262,48 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.handleHoveredSubgraphIndicatorChanged(rectangle);
       },
     );
+
+    // Intersect with edge tensor badges (5th raycast target; skipped when LOD hidden).
+    this.webglRendererEdgeTensorsService.raycast(
+      this.webglRendererThreejsService.raycaster,
+      (badgeEntry) => {
+        this.handleHoveredTensorBadgeChanged(badgeEntry);
+      },
+    );
+  }
+
+  private handleHoveredTensorBadgeChanged(
+    badgeEntry?: RenderedTensorBadgeEntry,
+  ) {
+    this.tensorBadgeTop = -1000;
+    this.tensorBadgeLeft = -1000;
+    this.tensorBadgeWidth = 0;
+    this.tensorBadgeHeight = 0;
+    this.tensorBadgeTooltip = '';
+
+    if (badgeEntry && badgeEntry.tooltip !== '' && !this.tensorPickerOpen) {
+      const {x, y} = this.webglRendererThreejsService.convertScenePosToScreen(
+        badgeEntry.center.x - badgeEntry.width / 2,
+        badgeEntry.center.y - badgeEntry.height / 2,
+      );
+      const {x: right, y: bottom} =
+        this.webglRendererThreejsService.convertScenePosToScreen(
+          badgeEntry.center.x + badgeEntry.width / 2,
+          badgeEntry.center.y + badgeEntry.height / 2,
+        );
+      this.tensorBadgeTop = y;
+      this.tensorBadgeLeft = x;
+      this.tensorBadgeWidth = right - x;
+      this.tensorBadgeHeight = bottom - y;
+      this.tensorBadgeTooltip = badgeEntry.tooltip;
+      this.tensorBadgeTooltipPosition =
+        badgeEntry.source === 'terminal' ? 'below' : 'above';
+      this.changeDetectorRef.detectChanges();
+      this.tensorBadgeMatTooltip?.show();
+      return;
+    }
+    this.tensorBadgeMatTooltip?.hide();
+    this.changeDetectorRef.detectChanges();
   }
 
   private handleHoveredIoPickerChanged(rectangle: RoundedRectangleData) {
@@ -3348,6 +3657,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       ...extraMeshesToSkip,
     ];
     this.webglRendererThreejsService.clearScene(selfManagedMeshes);
+    this.webglRendererEdgeTensorsService.clear();
+    if (this.tensorBadgeTooltip != null && this.tensorBadgeTooltip !== '') {
+      this.handleHoveredTensorBadgeChanged(undefined);
+    }
 
     this.updateNodesStylesSavedSelectedNodeId = '';
     this.updateNodesStylesSavedIoTracingData = undefined;

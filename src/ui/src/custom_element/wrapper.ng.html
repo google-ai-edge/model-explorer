@@ -28,6 +28,9 @@ limitations under the License.
       (modelGraphProcessed)="modelGraphProcessed.emit($event)"
       (selectedNodeChanged)="selectedNodeChanged.emit($event)"
       (hoveredNodeChanged)="hoveredNodeChanged.emit($event)"
-      (doubleClickedNodeChanged)="doubleClickedNodeChanged.emit($event)">
+      (doubleClickedNodeChanged)="doubleClickedNodeChanged.emit($event)"
+      (tensorSelected)="tensorSelected.emit($event)"
+      (tensorHovered)="tensorHovered.emit($event)"
+      (selectionDismissed)="selectionDismissed.emit($event)">
   </model-graph-visualizer>
 </div>

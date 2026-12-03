@@ -104,6 +104,20 @@ limitations under the License.
       matTooltipPosition="above">
   </div>
 
+  <!-- Edge & unconsumed terminal tensor badge hover tooltip anchor (non-blocking) -->
+  <div class="tensor-badge-tooltip" #tensorBadgeMatTooltip="matTooltip"
+      role="status"
+      [attr.aria-label]="tensorBadgeTooltip || null"
+      [style.top.px]="tensorBadgeTop"
+      [style.left.px]="tensorBadgeLeft"
+      [style.width.px]="tensorBadgeWidth"
+      [style.height.px]="tensorBadgeHeight"
+      [matTooltip]="tensorBadgeTooltip"
+      [matTooltipDisabled]="tensorBadgeTooltip === '' || tensorPickerOpen"
+      matTooltipClass="multiline-tooltip-left"
+      [matTooltipPosition]="tensorBadgeTooltipPosition">
+  </div>
+
   <!-- Subgraph indicator -->
   <div class="subgraph-indicator" #subgraphIndicator
       [style.top.px]="subgraphIndicatorTop"
@@ -150,6 +164,18 @@ limitations under the License.
       bgColor="rgba(9, 184, 62, 0.2)"
       borderColor="#09b83e">
   </drag-area>
+
+  <!-- Shared Shadow-DOM tensor bundle picker -->
+  <tensor-picker
+      [open]="tensorPickerOpen"
+      [left]="tensorPickerLeft"
+      [top]="tensorPickerTop"
+      [heading]="tensorPickerHeading"
+      [rows]="tensorPickerRows"
+      (rowSelected)="handleTensorPickerRowSelected($event)"
+      (rowHovered)="handleTensorPickerRowHovered($event)"
+      (dismissed)="handleTensorPickerDismissed($event)">
+  </tensor-picker>
 
   <!-- Flashing border to show when clicking "add snapshot" -->
   <div class="flash" [class.flashing]="flashing"></div>

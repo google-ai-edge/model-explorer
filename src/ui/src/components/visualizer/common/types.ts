@@ -682,6 +682,7 @@ export enum ShowOnNodeItemType {
 export enum ShowOnEdgeItemType {
   OFF = 'Off',
   TENSOR_SHAPE = 'Tensor shape',
+  TENSOR_BADGES = 'Tensor badges',
   OUTPUT_METADATA = 'Output metadata',
   INPUT_METADATA = 'Input metadata',
   SOURCE_NODE_ATTR = 'Source node attribute',
