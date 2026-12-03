@@ -42,6 +42,17 @@ declare interface DistanceFieldInfo {
   distanceRange: number;
 }
 
+declare interface EmbeddedAtlasAssets {
+  textures?: Record<string, string>;
+  fontInfos?: Record<string, FontInfo>;
+}
+
+// Bundle-internal channel populated by scripts/build_npm.sh (intentionally
+// absent from custom_element/index.d.ts so window.modelExplorer stays clean).
+const EMBEDDED_ASSETS_SYMBOL = Symbol.for(
+  'ai-edge-model-explorer.embedded-assets',
+);
+
 /**
  * A service to manage threejs related tasks.
  */
@@ -77,18 +88,48 @@ export class ThreejsService {
     // (Install: $ npm install msdf-bmfont-xml -g)
     //
     // $ msdf-bmfont -f json -m 512,512 -s 50 -r 6 -d 3 ./FontRegular.ttf
-    let staticUrlBase =
-      (window as any)['modelExplorer']?.assetFilesBaseUrl ?? 'static_files';
+    const explicitAssetBaseUrl = (
+      globalThis as {modelExplorer?: {assetFilesBaseUrl?: string}}
+    ).modelExplorer?.assetFilesBaseUrl;
+    const staticUrlBase =
+      explicitAssetBaseUrl != null && explicitAssetBaseUrl !== ''
+        ? explicitAssetBaseUrl
+        : 'static_files';
 
+    const embeddedAtlases = this.getEmbeddedAtlasAssets();
     const results = await Promise.all([
-      this.loadFontAtals(`${staticUrlBase}/FontRegular.png`),
-      this.loadFontAtals(`${staticUrlBase}/FontMedium.png`),
-      this.loadFontAtals(`${staticUrlBase}/FontBold.png`),
-      this.loadFontAtals(`${staticUrlBase}/icons_20240521.png`),
-      this.loadFontInfo(`${staticUrlBase}/FontRegular.json`),
-      this.loadFontInfo(`${staticUrlBase}/FontMedium.json`),
-      this.loadFontInfo(`${staticUrlBase}/FontBold.json`),
-      this.loadFontInfo(`${staticUrlBase}/icons_20240521.json`),
+      this.loadFontAtals(
+        embeddedAtlases?.textures?.['FontRegular.png'] ??
+          `${staticUrlBase}/FontRegular.png`,
+      ),
+      this.loadFontAtals(
+        embeddedAtlases?.textures?.['FontMedium.png'] ??
+          `${staticUrlBase}/FontMedium.png`,
+      ),
+      this.loadFontAtals(
+        embeddedAtlases?.textures?.['FontBold.png'] ??
+          `${staticUrlBase}/FontBold.png`,
+      ),
+      this.loadFontAtals(
+        embeddedAtlases?.textures?.['icons_20240521.png'] ??
+          `${staticUrlBase}/icons_20240521.png`,
+      ),
+      this.resolveFontInfo(
+        embeddedAtlases?.fontInfos?.['FontRegular.json'],
+        `${staticUrlBase}/FontRegular.json`,
+      ),
+      this.resolveFontInfo(
+        embeddedAtlases?.fontInfos?.['FontMedium.json'],
+        `${staticUrlBase}/FontMedium.json`,
+      ),
+      this.resolveFontInfo(
+        embeddedAtlases?.fontInfos?.['FontBold.json'],
+        `${staticUrlBase}/FontBold.json`,
+      ),
+      this.resolveFontInfo(
+        embeddedAtlases?.fontInfos?.['icons_20240521.json'],
+        `${staticUrlBase}/icons_20240521.json`,
+      ),
     ]);
     this.textureRegular = results[0];
     this.textureMedium = results[1];
@@ -144,15 +185,44 @@ export class ThreejsService {
     });
   }
 
-  private async loadFontInfo(
+  private getEmbeddedAtlasAssets(): EmbeddedAtlasAssets | undefined {
+    const explicitAssetBaseUrl = (
+      globalThis as {modelExplorer?: {assetFilesBaseUrl?: string}}
+    ).modelExplorer?.assetFilesBaseUrl;
+    if (explicitAssetBaseUrl != null && explicitAssetBaseUrl !== '') {
+      return undefined;
+    }
+    return (
+      globalThis as Record<symbol, {atlases?: EmbeddedAtlasAssets} | undefined>
+    )[EMBEDDED_ASSETS_SYMBOL]?.atlases;
+  }
+
+  private async resolveFontInfo(
+    embeddedFontInfo: FontInfo | undefined,
     url: string,
   ): Promise<{fontInfo: FontInfo; charsInfo: Record<string, CharInfo>}> {
-    const resp = await fetch(url);
-    const fontInfo = (await resp.json()) as FontInfo;
+    if (embeddedFontInfo != null) {
+      return this.buildFontInfoResult(embeddedFontInfo);
+    }
+    return this.loadFontInfo(url);
+  }
+
+  private buildFontInfoResult(fontInfo: FontInfo): {
+    fontInfo: FontInfo;
+    charsInfo: Record<string, CharInfo>;
+  } {
     const charsInfo: Record<string, CharInfo> = {};
     for (const charInfo of fontInfo.chars) {
       charsInfo[charInfo.char] = charInfo;
     }
     return {fontInfo, charsInfo};
+  }
+
+  private async loadFontInfo(
+    url: string,
+  ): Promise<{fontInfo: FontInfo; charsInfo: Record<string, CharInfo>}> {
+    const resp = await fetch(url);
+    const fontInfo = (await resp.json()) as FontInfo;
+    return this.buildFontInfoResult(fontInfo);
   }
 }

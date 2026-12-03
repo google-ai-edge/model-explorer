@@ -19,12 +19,31 @@
 import {Injectable} from '@angular/core';
 import {Params, Router} from '@angular/router';
 
+import {apiFetch} from '../common/api_auth';
+import {SyncNavigationData} from '../components/visualizer/common/sync_navigation';
 import {SyncNavigationModeChangedEvent} from '../components/visualizer/common/types';
+import {VisualizerConfig} from '../components/visualizer/common/visualizer_config';
 import {VisualizerUiState} from '../components/visualizer/common/visualizer_ui_state';
+
+import {
+  DefaultNodeDataRun,
+  StartupConfiguration,
+  StartupNodeDataEntry,
+  StartupNodeDataSourceEntry,
+  resolveModelAdapterSettings,
+} from './startup_configuration';
+
+const STARTUP_CONFIG_API_PATH = '/api/v1/startup_config';
 
 /** All URL query parameter keys. */
 enum QueryParamKey {
   DATA = 'data',
+  // Ephemeral server-side startup config ID (server retains the 32 most recent
+  // entries). `updateUrl()` intentionally writes legacy `data=` permalinks and
+  // omits `startup=` along with ephemeral startup-only fields
+  // (`adapterSettings`, `visualizerConfig`, `defaultNodeDataRun`, and inline
+  // sync mapping data) so copied URLs remain self-contained across restarts.
+  STARTUP = 'startup',
   RENDERER = 'renderer',
   SHOW_OPEN_IN_NEW_TAB = 'show_open_in_new_tab',
   BENCHMARK = 'benchmark',
@@ -55,15 +74,32 @@ declare interface EncodedUrlData {
   uiState?: VisualizerUiState;
 }
 
-/** Model source encoded in url. */
+/** Model source encoded in url or startup configuration. */
 export declare interface ModelSource {
   url: string;
   converterId?: string;
   adapterId?: string;
+  adapterSettings?: Record<string, unknown>;
+}
+
+function isStartupNodeDataSourceEntry(
+  entry: StartupNodeDataEntry,
+): entry is StartupNodeDataSourceEntry {
+  return (
+    entry != null &&
+    typeof entry === 'object' &&
+    'source' in entry &&
+    typeof entry.source === 'string' &&
+    entry.source.length > 0
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /**
- * A service to manage url (permalink).
+ * A service to manage url (permalink) and server-backed startup configurations.
  */
 @Injectable({
   providedIn: 'root',
@@ -75,6 +111,15 @@ export class UrlService {
   private nodeDataTargets?: string[] = [];
   private uiState?: VisualizerUiState;
   private prevQueryParamStr = '';
+
+  private startupConfigId?: string;
+  private startupConfiguration?: StartupConfiguration;
+  private startupConfigError?: string;
+  private startupLoadPromise?: Promise<StartupConfiguration | undefined>;
+  private adapterSettings?: Record<string, unknown>;
+  private visualizerConfig?: Partial<VisualizerConfig>;
+  private defaultNodeDataRun?: DefaultNodeDataRun;
+  private startupSyncData?: SyncNavigationData;
 
   renderer = 'webgl';
   showOpenInNewTab = false;
@@ -136,12 +181,218 @@ export class UrlService {
     this.updateUrl();
   }
 
+  getStartupConfigId(): string | undefined {
+    return this.startupConfigId;
+  }
+
+  getStartupConfiguration(): StartupConfiguration | undefined {
+    return this.startupConfiguration;
+  }
+
+  getStartupConfigError(): string | undefined {
+    return this.startupConfigError;
+  }
+
+  getAdapterSettings(): Record<string, unknown> | undefined {
+    return this.adapterSettings;
+  }
+
+  getEffectiveAdapterSettings(modelIndex: number): Record<string, unknown> {
+    return resolveModelAdapterSettings(
+      this.adapterSettings,
+      this.models?.[modelIndex]?.adapterSettings,
+    );
+  }
+
+  getVisualizerConfig(): Partial<VisualizerConfig> | undefined {
+    return this.visualizerConfig;
+  }
+
+  getDefaultNodeDataRun(): DefaultNodeDataRun | undefined {
+    return this.defaultNodeDataRun;
+  }
+
+  getStartupSyncData(): SyncNavigationData | undefined {
+    return this.startupSyncData;
+  }
+
+  /**
+   * Fetches the `StartupConfiguration` referenced by `?startup=<id>`, if
+   * present. On success, startup fields take precedence over legacy `?data=`.
+   * On 404 or network/parse failure, records the error and preserves any
+   * fallback values decoded from `?data=`.
+   */
+  loadStartupConfiguration(): Promise<StartupConfiguration | undefined> {
+    if (!this.startupConfigId) {
+      return Promise.resolve(undefined);
+    }
+    if (!this.startupLoadPromise) {
+      this.startupLoadPromise = this.fetchStartupConfiguration(
+        this.startupConfigId,
+      );
+    }
+    return this.startupLoadPromise;
+  }
+
+  private async fetchStartupConfiguration(
+    startupId: string,
+  ): Promise<StartupConfiguration | undefined> {
+    const url = `${STARTUP_CONFIG_API_PATH}?id=${encodeURIComponent(startupId)}`;
+    try {
+      const resp = await apiFetch(url);
+      if (!resp.ok) {
+        const detail = await this.readErrorDetail(resp);
+        this.recordStartupError(
+          `Failed to load startup configuration (${resp.status})${detail}`,
+        );
+        return undefined;
+      }
+      const parsed =
+        (await resp.json()) as Partial<StartupConfiguration> | null;
+      if (
+        parsed == null ||
+        typeof parsed !== 'object' ||
+        parsed.version !== 1
+      ) {
+        this.recordStartupError(
+          `Unsupported startup configuration version: ${String(parsed?.version)}`,
+        );
+        return undefined;
+      }
+      const config = parsed as StartupConfiguration;
+      if (!this.applyStartupConfiguration(config)) {
+        return undefined;
+      }
+      return config;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.recordStartupError(
+        `Failed to fetch startup configuration: ${message}`,
+      );
+      return undefined;
+    }
+  }
+
+  private async readErrorDetail(resp: Response): Promise<string> {
+    try {
+      const body = (await resp.json()) as {error?: unknown} | null;
+      if (body && typeof body.error === 'string' && body.error.length > 0) {
+        return `: ${body.error}`;
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    return '';
+  }
+
+  private recordStartupError(message: string) {
+    this.startupConfigError = message;
+    console.warn(message);
+  }
+
+  private applyStartupConfiguration(config: StartupConfiguration): boolean {
+    // Validate and derive all fields into locals before mutating any state so
+    // malformed payloads leave decoded `?data=` fallbacks completely intact.
+    let nextModels: ModelSource[] | undefined;
+    if (config.models !== undefined) {
+      if (
+        !Array.isArray(config.models) ||
+        config.models.some(
+          (model) => !isPlainRecord(model) || typeof model['url'] !== 'string',
+        )
+      ) {
+        this.recordStartupError(
+          'Invalid startup configuration: `models` must be an array of model sources.',
+        );
+        return false;
+      }
+      nextModels = config.models;
+    }
+
+    let nextAdapterSettings: Record<string, unknown> | undefined;
+    if (config.adapterSettings !== undefined) {
+      if (!isPlainRecord(config.adapterSettings)) {
+        this.recordStartupError(
+          'Invalid startup configuration: `adapterSettings` must be an object.',
+        );
+        return false;
+      }
+      nextAdapterSettings = config.adapterSettings;
+    }
+
+    let nextNodeData: string[] | undefined;
+    let nextNodeDataTargets: string[] | undefined;
+    if (config.nodeData !== undefined) {
+      if (!Array.isArray(config.nodeData)) {
+        this.recordStartupError(
+          'Invalid startup configuration: `nodeData` must be an array.',
+        );
+        return false;
+      }
+      const sourceEntries = config.nodeData.filter(
+        isStartupNodeDataSourceEntry,
+      );
+      nextNodeData = sourceEntries.map((entry) => entry.source);
+      nextNodeDataTargets = sourceEntries.map(
+        (entry) => entry.targetModel ?? '',
+      );
+    }
+
+    let nextSyncNavigation: SyncNavigationModeChangedEvent | undefined;
+    let nextStartupSyncData: SyncNavigationData | undefined;
+    const hasSync = config.sync !== undefined;
+    if (hasSync) {
+      if (!isPlainRecord(config.sync)) {
+        this.recordStartupError(
+          'Invalid startup configuration: `sync` must be an object.',
+        );
+        return false;
+      }
+      nextSyncNavigation = {mode: config.sync.mode};
+      nextStartupSyncData = config.sync.data;
+    }
+
+    this.startupConfiguration = config;
+    this.startupConfigError = undefined;
+    if (nextModels !== undefined) {
+      this.models = nextModels;
+    }
+    if (nextAdapterSettings !== undefined) {
+      this.adapterSettings = nextAdapterSettings;
+    }
+    if (nextNodeData !== undefined && nextNodeDataTargets !== undefined) {
+      this.nodeData = nextNodeData;
+      this.nodeDataTargets = nextNodeDataTargets;
+    }
+    if (config.defaultNodeDataRun !== undefined) {
+      this.defaultNodeDataRun = config.defaultNodeDataRun;
+    }
+    if (config.uiState !== undefined) {
+      this.uiState = config.uiState;
+    }
+    if (config.visualizerConfig !== undefined) {
+      this.visualizerConfig = config.visualizerConfig;
+    }
+    if (hasSync) {
+      this.syncNavigation = nextSyncNavigation;
+      this.startupSyncData = nextStartupSyncData;
+    }
+    return true;
+  }
+
   private updateUrl() {
     const queryParams: Params = {};
 
     if (!this.benchmark) {
+      const legacyModels: ModelSource[] = (this.models ?? []).map(
+        ({url, converterId, adapterId}) => ({
+          url,
+          ...(converterId !== undefined ? {converterId} : {}),
+          ...(adapterId !== undefined ? {adapterId} : {}),
+        }),
+      );
       const data: EncodedUrlData = {
-        models: this.models,
+        models: legacyModels,
         nodeData: this.nodeData,
         nodeDataTargets: this.nodeDataTargets,
         uiState: this.uiState,
@@ -212,6 +463,10 @@ export class UrlService {
 
   private decodeUrl() {
     const params = new URLSearchParams(document.location.search);
+    const startupId = params.get(QueryParamKey.STARTUP);
+    this.startupConfigId =
+      startupId != null && startupId !== '' ? startupId : undefined;
+
     const data = params.get(QueryParamKey.DATA);
     if (data) {
       const json = JSON.parse(data);
@@ -238,7 +493,7 @@ export class UrlService {
         };
       }
 
-      this.models = decodedData.models;
+      this.models = Array.isArray(decodedData.models) ? decodedData.models : [];
       this.uiState = decodedData.uiState;
       this.nodeData = decodedData.nodeData;
       this.syncNavigation = decodedData.sync;
