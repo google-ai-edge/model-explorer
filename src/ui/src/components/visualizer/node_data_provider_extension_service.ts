@@ -154,12 +154,11 @@ export class NodeDataProviderExtensionService {
         results:
           nodeDataProviderData == null
             ? undefined
-            : {
-                [modelGraph.id]: this.processNodeDataProviderDataForGraph(
-                  modelGraph,
-                  nodeDataProviderData,
-                ),
-              },
+            : this.processResultsForCollectionPanes(
+                {},
+                modelGraph,
+                nodeDataProviderData,
+              ),
         extensionId,
         collectionId,
         remotePath,
@@ -191,10 +190,8 @@ export class NodeDataProviderExtensionService {
       const run = runs[runId];
       run.done = true;
       run.nodeDataProviderData = data;
-      if (run.results == null) {
-        run.results = {};
-      }
-      run.results[modelGraph.id] = this.processNodeDataProviderDataForGraph(
+      run.results = this.processResultsForCollectionPanes(
+        run.results ?? {},
         modelGraph,
         data,
       );
@@ -347,6 +344,40 @@ export class NodeDataProviderExtensionService {
       runStatus[extensionId][runId] = running;
       return {...runStatus};
     });
+  }
+
+  /**
+   * Processes `data` for `modelGraph` and for every other loaded pane graph of
+   * the same collection that has no results yet, since those panes may have
+   * switched to their graph before this run existed.
+   */
+  private processResultsForCollectionPanes(
+    results: Record<
+      string,
+      Record<string, NodeDataProviderResultProcessedData>
+    >,
+    modelGraph: ModelGraph,
+    data: NodeDataProviderData,
+  ): Record<string, Record<string, NodeDataProviderResultProcessedData>> {
+    results[modelGraph.id] = this.processNodeDataProviderDataForGraph(
+      modelGraph,
+      data,
+    );
+    for (const pane of this.appService.panes()) {
+      const paneGraph = pane.modelGraph;
+      if (
+        paneGraph == null ||
+        paneGraph.collectionLabel !== modelGraph.collectionLabel ||
+        results[paneGraph.id] != null
+      ) {
+        continue;
+      }
+      results[paneGraph.id] = this.processNodeDataProviderDataForGraph(
+        paneGraph,
+        data,
+      );
+    }
+    return results;
   }
 
   private processNodeDataProviderDataForGraph(

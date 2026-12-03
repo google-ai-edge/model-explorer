@@ -29,6 +29,7 @@ import {
   DefaultNodeDataRun,
   StartupConfiguration,
   StartupNodeDataEntry,
+  StartupNodeDataInlineEntry,
   StartupNodeDataSourceEntry,
   resolveModelAdapterSettings,
 } from './startup_configuration';
@@ -94,6 +95,18 @@ function isStartupNodeDataSourceEntry(
   );
 }
 
+function isStartupNodeDataInlineEntry(
+  entry: StartupNodeDataEntry,
+): entry is StartupNodeDataInlineEntry {
+  return (
+    entry != null &&
+    typeof entry === 'object' &&
+    'data' in entry &&
+    entry.data != null &&
+    typeof entry.data === 'object'
+  );
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -117,6 +130,7 @@ export class UrlService {
   private startupConfigError?: string;
   private startupLoadPromise?: Promise<StartupConfiguration | undefined>;
   private adapterSettings?: Record<string, unknown>;
+  private inlineNodeDataEntries: StartupNodeDataInlineEntry[] = [];
   private visualizerConfig?: Partial<VisualizerConfig>;
   private defaultNodeDataRun?: DefaultNodeDataRun;
   private startupSyncData?: SyncNavigationData;
@@ -197,11 +211,36 @@ export class UrlService {
     return this.adapterSettings;
   }
 
-  getEffectiveAdapterSettings(modelIndex: number): Record<string, unknown> {
+  /**
+   * Resolves effective startup adapter settings (`{...global, ...perModel}`)
+   * only when `modelPath` matches an entry in `startupConfiguration.models`
+   * (matched by index + URL first, then by URL). Models added later in the
+   * session return `{}` so `SettingsService` values remain authoritative.
+   */
+  getAdapterSettingsForModel(
+    modelPath: string,
+    modelIndex?: number,
+  ): Record<string, unknown> {
+    const startupModels = this.startupConfiguration?.models;
+    if (!startupModels || startupModels.length === 0) {
+      return {};
+    }
+    const matchingStartupModel = this.findMatchingStartupModel(
+      startupModels,
+      modelPath,
+      modelIndex,
+    );
+    if (!matchingStartupModel) {
+      return {};
+    }
     return resolveModelAdapterSettings(
       this.adapterSettings,
-      this.models?.[modelIndex]?.adapterSettings,
+      matchingStartupModel.adapterSettings,
     );
+  }
+
+  getInlineNodeDataEntries(): StartupNodeDataInlineEntry[] {
+    return this.inlineNodeDataEntries;
   }
 
   getVisualizerConfig(): Partial<VisualizerConfig> | undefined {
@@ -322,6 +361,7 @@ export class UrlService {
 
     let nextNodeData: string[] | undefined;
     let nextNodeDataTargets: string[] | undefined;
+    let nextInlineNodeDataEntries: StartupNodeDataInlineEntry[] | undefined;
     if (config.nodeData !== undefined) {
       if (!Array.isArray(config.nodeData)) {
         this.recordStartupError(
@@ -335,6 +375,9 @@ export class UrlService {
       nextNodeData = sourceEntries.map((entry) => entry.source);
       nextNodeDataTargets = sourceEntries.map(
         (entry) => entry.targetModel ?? '',
+      );
+      nextInlineNodeDataEntries = config.nodeData.filter(
+        isStartupNodeDataInlineEntry,
       );
     }
 
@@ -363,6 +406,9 @@ export class UrlService {
     if (nextNodeData !== undefined && nextNodeDataTargets !== undefined) {
       this.nodeData = nextNodeData;
       this.nodeDataTargets = nextNodeDataTargets;
+      if (nextInlineNodeDataEntries !== undefined) {
+        this.inlineNodeDataEntries = nextInlineNodeDataEntries;
+      }
     }
     if (config.defaultNodeDataRun !== undefined) {
       this.defaultNodeDataRun = config.defaultNodeDataRun;
@@ -378,6 +424,22 @@ export class UrlService {
       this.startupSyncData = nextStartupSyncData;
     }
     return true;
+  }
+
+  private findMatchingStartupModel(
+    sources: ModelSource[],
+    modelPath: string,
+    modelIndex?: number,
+  ): ModelSource | undefined {
+    if (
+      modelIndex !== undefined &&
+      modelIndex >= 0 &&
+      modelIndex < sources.length &&
+      sources[modelIndex].url === modelPath
+    ) {
+      return sources[modelIndex];
+    }
+    return sources.find((source) => source.url === modelPath);
   }
 
   private updateUrl() {

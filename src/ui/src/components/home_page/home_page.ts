@@ -28,6 +28,7 @@ import {
   inject,
   Signal,
   signal,
+  untracked,
   ViewChild,
 } from '@angular/core';
 import {MatButtonModule} from '@angular/material/button';
@@ -182,7 +183,16 @@ export class HomePage implements AfterViewInit {
   hasUploadedModels = signal<boolean>(false);
   shareButtonTooltip: Signal<string> = signal<string>('');
 
-  private readonly remoteProcessedNodeDataTargetModels = new Set<string>();
+  private readonly collectionNodeDataLoadPromises = new Map<
+    string,
+    Promise<void>
+  >();
+  private readonly defaultRunAppliedPaneKeys = new Set<string>();
+  // Whether startup `sync.data` was applied to the current visualizer, so later
+  // graph switches do not overwrite mappings the user loaded since.
+  private startupSyncDataApplied = false;
+  // The visualizer instance the per-visualizer state above belongs to.
+  private startupStateVisualizer?: ModelGraphVisualizer;
 
   constructor(
     private readonly dialog: MatDialog,
@@ -214,11 +224,15 @@ export class HomePage implements AfterViewInit {
       this.modelLoaderService.loadedGraphCollections;
     this.initialUiState = this.urlService.getUiState();
 
+    // Start fetching any server-backed startup configuration in parallel with
+    // extension loading; handleExtensionLoaded() awaits this promise.
+    void this.urlService.loadStartupConfiguration();
+
     effect(() => {
       const loading = this.extensionService.loading();
       if (!loading) {
         setTimeout(() => {
-          this.handleExtensionLoaded();
+          void this.handleExtensionLoaded();
         });
       }
     });
@@ -229,6 +243,19 @@ export class HomePage implements AfterViewInit {
       if (this.loadedGraphCollections() != null) {
         window.history.pushState({ts: Date.now()}, '');
       }
+    });
+
+    // Tearing down the visualizer (back button, re-running adapters) drops the
+    // node data and sync mappings it held, so startup data must apply again.
+    let hadLoadedGraphCollections = false;
+    effect(() => {
+      const hasLoadedGraphCollections = this.loadedGraphCollections() != null;
+      if (hadLoadedGraphCollections && !hasLoadedGraphCollections) {
+        untracked(() => {
+          this.resetStartupVisualizerState();
+        });
+      }
+      hadLoadedGraphCollections = hasLoadedGraphCollections;
     });
 
     // Check if we are in benchmark mode.
@@ -393,14 +420,65 @@ export class HomePage implements AfterViewInit {
     this.urlService.setUiState(uiState);
   }
 
-  handleModelGraphProcessed(event: ModelGraphProcessedEvent) {
-    const modelName = event.modelGraph.collectionLabel;
-    const processed = this.remoteProcessedNodeDataTargetModels.has(modelName);
-    if (
-      this.remoteNodeDataPaths &&
-      this.remoteNodeDataPaths.length > 0 &&
-      !processed
-    ) {
+  async handleModelGraphProcessed(event: ModelGraphProcessedEvent) {
+    try {
+      if (this.modelGraphVisualizer !== this.startupStateVisualizer) {
+        this.resetStartupVisualizerState();
+        this.startupStateVisualizer = this.modelGraphVisualizer;
+      }
+
+      const modelName = event.modelGraph.collectionLabel;
+      let loadPromise = this.collectionNodeDataLoadPromises.get(modelName);
+      if (!loadPromise) {
+        const newLoadPromise = this.loadStartupNodeDataForCollection(
+          event,
+          modelName,
+        );
+        this.collectionNodeDataLoadPromises.set(modelName, newLoadPromise);
+        // Forget a failed load so the next graph of this collection retries.
+        void newLoadPromise.catch(() => {
+          if (
+            this.collectionNodeDataLoadPromises.get(modelName) ===
+            newLoadPromise
+          ) {
+            this.collectionNodeDataLoadPromises.delete(modelName);
+          }
+        });
+        loadPromise = newLoadPromise;
+      }
+      await loadPromise;
+
+      this.applyDefaultNodeDataRun(event);
+
+      if (this.syncNavigation) {
+        const startupSyncData = this.urlService.getStartupSyncData();
+        const syncNavigationService =
+          this.modelGraphVisualizer?.syncNavigationService;
+        if (
+          startupSyncData !== undefined &&
+          syncNavigationService != null &&
+          !this.startupSyncDataApplied
+        ) {
+          this.startupSyncDataApplied = true;
+          syncNavigationService.updateSyncNavigationData(
+            this.syncNavigation.mode,
+            startupSyncData,
+          );
+        }
+        await this.modelGraphVisualizer?.syncNavigationService.loadSyncNavigationDataFromEvent(
+          this.syncNavigation,
+        );
+      }
+    } catch (err) {
+      console.error('Failed to process model graph startup data:', err);
+    }
+  }
+
+  private async loadStartupNodeDataForCollection(
+    event: ModelGraphProcessedEvent,
+    modelName: string,
+  ): Promise<void> {
+    if (this.remoteNodeDataPaths && this.remoteNodeDataPaths.length > 0) {
       const curNodeDataPaths: string[] = [];
       for (let i = 0; i < this.remoteNodeDataPaths.length; i++) {
         const path = this.remoteNodeDataPaths[i];
@@ -409,18 +487,77 @@ export class HomePage implements AfterViewInit {
           curNodeDataPaths.push(path);
         }
       }
-      this.modelGraphVisualizer?.loadRemoteNodeDataPaths(
-        curNodeDataPaths,
-        event.modelGraph,
-      );
-      this.remoteProcessedNodeDataTargetModels.add(modelName);
+      if (curNodeDataPaths.length > 0) {
+        await this.modelGraphVisualizer?.loadRemoteNodeDataPaths(
+          curNodeDataPaths,
+          event.modelGraph,
+        );
+      }
     }
 
-    if (this.syncNavigation) {
-      this.modelGraphVisualizer?.syncNavigationService.loadSyncNavigationDataFromEvent(
-        this.syncNavigation,
+    const inlineEntries = this.urlService.getInlineNodeDataEntries();
+    for (let i = 0; i < inlineEntries.length; i++) {
+      const entry = inlineEntries[i];
+      const targetModel = entry.targetModel || '';
+      if (targetModel !== '' && targetModel !== modelName) {
+        continue;
+      }
+      const graphDataName =
+        entry.data[event.modelGraph.id]?.name ||
+        Object.values(entry.data).find((g) => g?.name)?.name ||
+        `Node data ${i + 1}`;
+      this.modelGraphVisualizer?.addNodeDataProviderDataWithGraphIndex(
+        graphDataName,
+        entry.data,
+        event.paneIndex,
       );
     }
+  }
+
+  private resetStartupVisualizerState() {
+    this.collectionNodeDataLoadPromises.clear();
+    this.defaultRunAppliedPaneKeys.clear();
+    this.startupSyncDataApplied = false;
+    this.startupStateVisualizer = undefined;
+  }
+
+  private applyDefaultNodeDataRun(event: ModelGraphProcessedEvent) {
+    const defaultRun = this.urlService.getDefaultNodeDataRun();
+    if (!defaultRun || !this.modelGraphVisualizer) {
+      return;
+    }
+    const modelName = event.modelGraph.collectionLabel;
+    if (defaultRun.targetModel && defaultRun.targetModel !== modelName) {
+      return;
+    }
+    const paneId = this.modelGraphVisualizer.appService.getPaneIdByIndex(
+      event.paneIndex,
+    );
+    if (!paneId) {
+      return;
+    }
+    const paneKey = `${paneId}\x00${modelName}`;
+    if (this.defaultRunAppliedPaneKeys.has(paneKey)) {
+      return;
+    }
+    const runs = Object.values(
+      this.modelGraphVisualizer.nodeDataProviderExtensionService.runs(),
+    );
+    const matchingRun = runs.find(
+      (run) =>
+        run.collectionId === modelName &&
+        (run.runName === defaultRun.runName ||
+          run.nodeDataProviderData?.[event.modelGraph.id]?.name ===
+            defaultRun.runName),
+    );
+    if (!matchingRun) {
+      return;
+    }
+    this.defaultRunAppliedPaneKeys.add(paneKey);
+    this.modelGraphVisualizer.appService.setSelectedNodeDataProviderRunId(
+      paneId,
+      matchingRun.runId,
+    );
   }
 
   handleRemoteNodeDataPathsChanged(paths: string[]) {
@@ -453,6 +590,7 @@ export class HomePage implements AfterViewInit {
     const showTfliteConsts =
       this.route.snapshot.queryParams['show_tflite_consts'] === '1';
     const edgeColor = this.settingsService.getStringValue(SETTING_EDGE_COLOR);
+    const startupSyncData = this.urlService.getStartupSyncData();
     return {
       nodeLabelsToHide: this.settingsService
         .getStringValue(SETTING_HIDE_OP_NODES_WITH_LABELS)
@@ -527,16 +665,30 @@ export class HomePage implements AfterViewInit {
         SETTING_USE_SVG_TEXT_RENDERER,
       ),
       nodeAttrsToHide: this.urlService.nodeAttributesToHide,
+      ...(this.urlService.getVisualizerConfig() ?? {}),
+      ...(startupSyncData !== undefined
+        ? {syncNavigationData: startupSyncData}
+        : {}),
     };
   }
 
-  private handleExtensionLoaded() {
-    // Load models encoded in url.
-    const models = this.urlService.getModels();
-    if (models != null && models.length > 0) {
-      this.modelSourceInput.startProcessingModelSource(models);
-    } else {
-      this.initialUiState = undefined;
+  private async handleExtensionLoaded() {
+    try {
+      await this.urlService.loadStartupConfiguration();
+      this.initialUiState = this.urlService.getUiState();
+      this.remoteNodeDataPaths = this.urlService.getNodeDataSources();
+      this.remoteNodeDataTargetModels = this.urlService.getNodeDataTargets();
+      this.syncNavigation = this.urlService.getSyncNavigation();
+
+      // Load models encoded in url or startup configuration.
+      const models = this.urlService.getModels();
+      if (models != null && models.length > 0) {
+        this.modelSourceInput.startProcessingModelSource(models);
+      } else {
+        this.initialUiState = undefined;
+      }
+    } catch (err) {
+      console.error('Failed to initialize models on extension load:', err);
     }
   }
 }

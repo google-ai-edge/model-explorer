@@ -40,6 +40,8 @@ import {processErrorMessage} from '../components/visualizer/common/utils';
 
 import {ExtensionService} from './extension_service';
 import {SettingsService} from './settings_service';
+import {resolveModelAdapterSettings} from './startup_configuration';
+import {UrlService} from './url_service';
 
 const UPLOAD_API_PATH = '/apipost/v1/upload';
 const LOAD_GRAPHS_JSON_API_PATH = '/api/v1/load_graphs_json';
@@ -71,18 +73,20 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
   constructor(
     private readonly settingsService: SettingsService,
     readonly extensionService: ExtensionService,
+    private readonly urlService: UrlService,
   ) {}
 
   async loadModels(modelItems: ModelItem[]) {
     // Create tasks for loading models in the given model items.
     const tasks: Array<Promise<GraphCollection[]>> = [];
-    for (const modelItem of modelItems) {
+    for (let i = 0; i < modelItems.length; i++) {
+      const modelItem = modelItems[i];
       if (
         modelItem.type === ModelItemType.LOCAL ||
         modelItem.type === ModelItemType.GRAPH_JSONS_FROM_SERVER ||
         modelItem.type === ModelItemType.FILE_PATH
       ) {
-        tasks.push(this.loadModel(modelItem));
+        tasks.push(this.loadModel(modelItem, i));
       }
     }
 
@@ -105,7 +109,10 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
     }
   }
 
-  async loadModel(modelItem: ModelItem): Promise<GraphCollection[]> {
+  async loadModel(
+    modelItem: ModelItem,
+    modelIndex?: number,
+  ): Promise<GraphCollection[]> {
     modelItem.status.set(ModelItemStatus.PROCESSING);
     let result: GraphCollection[] = [];
 
@@ -157,6 +164,7 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
             filePath,
             fileName,
             false,
+            modelIndex,
           );
           break;
       }
@@ -212,6 +220,7 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
             path,
             file.name,
             true,
+            modelIndex,
           );
           break;
       }
@@ -277,15 +286,23 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
     path: string,
     fileName: string,
     deleteAfterConversion: boolean,
+    modelIndex?: number,
   ): Promise<GraphCollection[]> {
     let result: GraphCollection[] = [];
     modelItem.status.set(ModelItemStatus.PROCESSING);
     const extensionId = modelItem.selectedAdapter?.id || '';
+    const startupAdapterSettings = this.urlService.getAdapterSettingsForModel(
+      modelItem.path,
+      modelIndex,
+    );
     const convertCommand: AdapterConvertCommand = {
       cmdId: 'convert',
       extensionId,
       modelPath: path,
-      settings: this.settingsService.getAllSettingsValues(),
+      settings: resolveModelAdapterSettings(
+        this.settingsService.getAllSettingsValues(),
+        startupAdapterSettings,
+      ),
       deleteAfterConversion,
     };
     const {cmdResp, otherError: cmdError} =
