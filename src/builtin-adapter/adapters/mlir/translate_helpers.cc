@@ -128,23 +128,26 @@ inline std::string GetTypeString(const mlir::Type& t) {
 }
 
 inline bool IsTfliteDialect(Operation& operation) {
-  return llvm::isa<mlir::TFL::TensorFlowLiteDialect>(operation.getDialect());
+  return llvm::isa_and_nonnull<mlir::TFL::TensorFlowLiteDialect>(
+      operation.getDialect());
 }
 
 inline bool IsTfDialect(Operation& operation) {
-  return llvm::isa<mlir::TF::TensorFlowDialect>(operation.getDialect());
+  return llvm::isa_and_nonnull<mlir::TF::TensorFlowDialect>(
+      operation.getDialect());
 }
 
 inline bool IsStablehloDialect(Operation& operation) {
-  return llvm::isa<mlir::stablehlo::StablehloDialect>(operation.getDialect());
+  return llvm::isa_and_nonnull<mlir::stablehlo::StablehloDialect>(
+      operation.getDialect());
 }
 
 inline bool IsShardyDialect(Operation& operation) {
-  return llvm::isa<mlir::sdy::SdyDialect>(operation.getDialect());
+  return llvm::isa_and_nonnull<mlir::sdy::SdyDialect>(operation.getDialect());
 }
 
 inline bool IsTosaDialect(Operation& operation) {
-  return llvm::isa<mlir::tosa::TosaDialect>(operation.getDialect());
+  return llvm::isa_and_nonnull<mlir::tosa::TosaDialect>(operation.getDialect());
 }
 
 // Sets the contract for generating the node id for a block argument.
@@ -420,7 +423,9 @@ std::string GenerateTfliteNodeName(llvm::StringRef node_label,
     tensor_names.push_back(nameLoc.getName());
   } else {
     for (const mlir::Location& loc : fusedLoc.getLocations()) {
-      tensor_names.push_back(llvm::dyn_cast<mlir::NameLoc>(loc).getName());
+      if (auto child_name_loc = llvm::dyn_cast<mlir::NameLoc>(loc)) {
+        tensor_names.push_back(child_name_loc.getName());
+      }
     }
   }
   // Some LiteRT models have fused op names with several hierarchical
@@ -457,7 +462,20 @@ llvm::SmallVector<llvm::StringRef, 2> GetTfliteTensorNames(
   llvm::StringRef op_name = operation.getName().getStringRef();
   auto fusedLoc = operation.getLoc()->findInstanceOf<mlir::FusedLoc>();
   auto nameLoc = operation.getLoc()->findInstanceOf<mlir::NameLoc>();
-  if (nameLoc != nullptr) {
+  // LiteRT encodes per-output tensor names as a FusedLoc with one NameLoc per
+  // result. Other dialects use FusedLoc for op provenance (e.g. `fused[file,
+  // "jit(f)/op"]`), so they keep the NameLoc path below.
+  const bool has_positional_fused_names =
+      IsTfliteDialect(operation) && fusedLoc != nullptr &&
+      num_tensors == static_cast<int>(fusedLoc.getLocations().size()) &&
+      llvm::all_of(fusedLoc.getLocations(), [](mlir::Location child_loc) {
+        return llvm::isa<mlir::NameLoc>(child_loc);
+      });
+  if (has_positional_fused_names) {
+    for (const mlir::Location& child_loc : fusedLoc.getLocations()) {
+      tensor_names.push_back(llvm::cast<mlir::NameLoc>(child_loc).getName());
+    }
+  } else if (nameLoc != nullptr) {
     if (num_tensors == 1) {
       tensor_names.push_back(nameLoc.getName());
     } else {
@@ -468,22 +486,14 @@ llvm::SmallVector<llvm::StringRef, 2> GetTfliteTensorNames(
         diagnostics->RecordMissingTensorName(op_name.str());
       }
     }
-  } else if (fusedLoc != nullptr) {
-    int num_locs = fusedLoc.getLocations().size();
-    if (num_tensors == num_locs) {
-      for (int i = 0; i < num_locs; ++i) {
-        tensor_names.push_back(
-            llvm::dyn_cast<mlir::NameLoc>(fusedLoc.getLocations()[i])
-                .getName());
-      }
-    } else {
-      ABSL_VLOG(2) << num_tensors
-                   << " output tensors are expected for operation: "
-                   << op_name.str() << ", but " << num_locs
-                   << " fused locations are found.";
-      if (diagnostics != nullptr) {
-        diagnostics->RecordMissingTensorName(op_name.str());
-      }
+  } else if (IsTfliteDialect(operation) && fusedLoc != nullptr) {
+    ABSL_VLOG(2) << num_tensors
+                 << " output tensor names are expected for operation: "
+                 << op_name.str() << ", but its "
+                 << fusedLoc.getLocations().size()
+                 << " fused locations are not one NameLoc per output.";
+    if (diagnostics != nullptr) {
+      diagnostics->RecordMissingTensorName(op_name.str());
     }
   } else {
     ABSL_VLOG(2) << "No tensor names are found for operation: "
@@ -645,7 +655,9 @@ void AddOutputsMetadata(const VisualizeConfig& config, Operation& operation,
   Counter& tensor_counter = context.tensor_counter;
   llvm::SmallVector<llvm::StringRef, 2> tensor_names;
   if (IsTfliteDialect(operation) || config.add_tensor_name_attribute) {
-    tensor_names = GetTfliteTensorNames(operation, &context.diagnostics);
+    DiagnosticCollector* diagnostics =
+        IsTfliteDialect(operation) ? &context.diagnostics : nullptr;
+    tensor_names = GetTfliteTensorNames(operation, diagnostics);
   }
   for (int output_index = 0, e = operation.getNumResults(); output_index < e;
        ++output_index) {
@@ -654,7 +666,8 @@ void AddOutputsMetadata(const VisualizeConfig& config, Operation& operation,
     mlir::Value val = operation.getResult(output_index);
     builder.AppendAttrToMetadata(EdgeType::kOutput, output_index, kTensorShape,
                                  GetTypeString(val.getType()));
-    if (output_index < tensor_names.size()) {
+    if (output_index < tensor_names.size() &&
+        !tensor_names[output_index].empty()) {
       builder.AppendAttrToMetadata(EdgeType::kOutput, output_index, kTensorName,
                                    tensor_names[output_index]);
     }
