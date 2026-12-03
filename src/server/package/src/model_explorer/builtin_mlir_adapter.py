@@ -42,6 +42,9 @@ class BuiltinMlirAdapter(Adapter):
     config = convert_wrapper.VisualizeConfig()
     if 'const_element_count_limit' in settings:
       config.const_element_count_limit = settings['const_element_count_limit']
+    config.add_tensor_name_attribute = bool(
+        settings.get('add_tensor_name_attribute', False)
+    )
 
     # Run
     resp_json_str = convert_wrapper.ConvertMlirToJson(config, model_path)

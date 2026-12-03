@@ -14,6 +14,8 @@
 # ==============================================================================
 
 import json
+import logging
+import operator
 import types
 from typing import Dict
 
@@ -23,6 +25,32 @@ from torch.fx import _pytree as fx_pytree
 
 from .graph_builder import Graph, GraphNode, IncomingEdge, KeyValue, MetadataItem
 from .types import ModelExplorerGraphs
+
+
+def _serialize_shape(shape) -> str:
+  return json.dumps(
+      [int(dim) if str(dim).isdigit() else str(dim) for dim in shape]
+  )
+
+
+def _resolve_getitem_output_id(
+    source_fx_node: torch.fx.node.Node, index: int
+) -> str:
+  """Resolves a getitem tuple index to a non-negative output ID string."""
+  if index >= 0:
+    return str(index)
+  out_vals = source_fx_node.meta.get('val')
+  if isinstance(out_vals, (tuple, list)):
+    normalized = len(out_vals) + index
+    if 0 <= normalized < len(out_vals):
+      return str(normalized)
+  logging.warning(
+      'Negative getitem index %d on node %r could not be resolved against'
+      ' output metadata; falling back to output "0".',
+      index,
+      source_fx_node.name,
+  )
+  return '0'
 
 
 class PytorchExportedProgramAdapterImpl:
@@ -103,8 +131,13 @@ class PytorchExportedProgramAdapterImpl:
   def is_arg_node(self, fx_node: torch.fx.node.Node):
     return fx_node.op == 'placeholder'
 
-  def is_getitem_node(self, fx_node: torch.fx.node.Node):
-    return isinstance(fx_node.target, types.BuiltinFunctionType)
+  def is_getitem_node(self, fx_node: torch.fx.node.Node) -> bool:
+    return (
+        fx_node.target is operator.getitem
+        and len(fx_node.args) >= 2
+        and isinstance(fx_node.args[1], int)
+        and not isinstance(fx_node.args[1], bool)
+    )
 
   def class_fullname(self, klass):
     module = klass.__module__
@@ -117,6 +150,8 @@ class PytorchExportedProgramAdapterImpl:
       return str(fx_node.target.overloadpacket)
     if self.is_getitem_node(fx_node):
       return 'getitem'
+    if isinstance(fx_node.target, types.BuiltinFunctionType):
+      return getattr(fx_node.target, '__name__', str(fx_node.target))
     return str(fx_node.target)
 
   def get_hierachy(self, fx_node: torch.fx.node.Node):
@@ -136,12 +171,13 @@ class PytorchExportedProgramAdapterImpl:
     return hierachy_str
 
   def add_incoming_edges(self, fx_node: torch.fx.node.Node, node: GraphNode):
+    is_getitem = self.is_getitem_node(fx_node)
     for target_input_id, input_fx_node in enumerate(fx_node.all_input_nodes):
-      source_node_output_id = '0'  # default to the first output
-      for idx, user in enumerate(input_fx_node.users):
-        if user == fx_node:
-          source_node_output_id = str(idx)
-          break
+      source_node_output_id = (
+          _resolve_getitem_output_id(input_fx_node, fx_node.args[1])
+          if is_getitem and input_fx_node == fx_node.args[0]
+          else '0'
+      )
       node.incomingEdges.append(
           IncomingEdge(
               sourceNodeId=input_fx_node.name,
@@ -203,26 +239,30 @@ class PytorchExportedProgramAdapterImpl:
         if val is None:
           continue
         dtype = str(val.dtype)
-        shape = json.dumps(val.shape)
+        shape = _serialize_shape(val.shape)
+        metadata.attrs.append(
+            KeyValue(key='tensor_name', value=f'{fx_node.name}:{idx}')
+        )
         metadata.attrs.append(KeyValue(key='tensor_shape', value=dtype + shape))
         node.outputsMetadata.append(metadata)
     elif isinstance(out_vals, torch.Tensor):
       dtype = str(out_vals.dtype)
-      shape = json.dumps(
-          list(
-              map(
-                  lambda x: int(x) if str(x).isdigit() else str(x),
-                  out_vals.shape,
-              )
-          )
-      )
+      shape = _serialize_shape(out_vals.shape)
       metadata = MetadataItem(
-          id='0', attrs=[KeyValue(key='tensor_shape', value=dtype + shape)]
+          id='0',
+          attrs=[
+              KeyValue(key='tensor_name', value=fx_node.name),
+              KeyValue(key='tensor_shape', value=dtype + shape),
+          ],
       )
       node.outputsMetadata.append(metadata)
     elif isinstance(out_vals, bool):
       metadata = MetadataItem(
-          id='0', attrs=[KeyValue(key='tensor_shape', value='bool[1]')]
+          id='0',
+          attrs=[
+              KeyValue(key='tensor_name', value=fx_node.name),
+              KeyValue(key='tensor_shape', value='bool[1]'),
+          ],
       )
       node.outputsMetadata.append(metadata)
     else:
