@@ -13,7 +13,12 @@
 # limitations under the License.
 # ==============================================================================
 
+from __future__ import annotations
+
 import atexit
+import collections
+import copy
+import hashlib
 import http
 from importlib import metadata
 import json
@@ -22,6 +27,7 @@ import ntpath
 import os
 import platform
 import queue
+import secrets
 import shutil
 import socket
 import sys
@@ -49,6 +55,7 @@ from watchdog.observers import Observer
 
 from . import auth
 from .config import ModelExplorerConfig
+from .config import StartupConfiguration
 from .consts import (
     DEFAULT_COLAB_HEIGHT,
     DEFAULT_HOST,
@@ -65,6 +72,53 @@ OSS_WEB_APP_DIR = os.path.join(os.path.dirname(__file__), 'web_app')
 
 _STRIP_CHARS = '. \t\r\n\v\f'
 _DEFAULT_UPLOAD_FILENAME = 'no_name'
+_MAX_STARTUP_CONFIGS = 32
+
+
+class _StartupConfigStore:
+  """Thread-safe bounded in-memory store for StartupConfiguration payloads."""
+
+  def __init__(self, max_entries: int = _MAX_STARTUP_CONFIGS) -> None:
+    self._max_entries = max_entries
+    self._entries: collections.OrderedDict[
+        str, tuple[str, StartupConfiguration]
+    ] = collections.OrderedDict()
+    self._id_by_digest: dict[str, str] = {}
+    self._lock = threading.Lock()
+
+  def put(self, payload: StartupConfiguration) -> str:
+    """Stores `payload` under a random ID, reusing IDs for identical payloads."""
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'))
+    digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+    with self._lock:
+      existing_id = self._id_by_digest.get(digest)
+      if existing_id is not None:
+        self._entries.move_to_end(existing_id)
+        return existing_id
+      startup_id = secrets.token_urlsafe(16)
+      while startup_id in self._entries:
+        startup_id = secrets.token_urlsafe(16)
+      self._entries[startup_id] = (digest, copy.deepcopy(payload))
+      self._id_by_digest[digest] = startup_id
+      while len(self._entries) > self._max_entries:
+        evicted_id, (evicted_digest, _) = self._entries.popitem(last=False)
+        self._id_by_digest.pop(evicted_digest, None)
+        logging.warning(
+            'Evicted startup configuration %s (store limit %d reached); older'
+            ' tabs referencing this startup id may receive 404 on reload.',
+            evicted_id,
+            self._max_entries,
+        )
+    return startup_id
+
+  def get(self, startup_id: str) -> StartupConfiguration | None:
+    """Returns a copy of the stored payload, or None if unknown."""
+    with self._lock:
+      entry = self._entries.get(startup_id)
+      if entry is None:
+        return None
+      return copy.deepcopy(entry[1])
+
 
 server_directive_dispatcher = ServerDirectiveDispatcher()
 
@@ -409,6 +463,19 @@ def start(
 
   # The handler when a file change is detected.
   _file_change_event_handler = FileChangeHandler(callback=_refresh_app_callback)
+  startup_config_store = _StartupConfigStore()
+
+  def _build_config_query_params(
+      cfg: ModelExplorerConfig, include_empty_data: bool = False
+  ) -> list[str]:
+    """Returns legacy `data=` and optional `startup=<id>` query params."""
+    params: list[str] = []
+    if cfg.has_legacy_url_data() or include_empty_data:
+      params.append(f'data={cfg.to_url_param_value()}')
+    if cfg.has_startup_configuration():
+      startup_id = startup_config_store.put(cfg.to_startup_configuration())
+      params.append(f'startup={startup_id}')
+    return params
 
   @app.before_request
   def check_auth_token():
@@ -513,6 +580,19 @@ def start(
       json_str = node_data.to_json_string()
     return _make_json_response({'content': json_str})
 
+  @app.route('/api/v1/startup_config')
+  def get_startup_config():
+    """Returns the StartupConfiguration stored under the given `id`."""
+    startup_id = flask.request.args.get('id', '')
+    payload = startup_config_store.get(startup_id) if startup_id else None
+    if payload is None:
+      resp = _make_json_response(
+          {'error': f'Unknown startup configuration id: {startup_id!r}'}
+      )
+      resp.status_code = http.HTTPStatus.NOT_FOUND
+      return resp
+    return _make_json_response(payload)
+
   @app.route('/api/v1/read_text_file')
   def read_text_file():
     path = flask.request.args.get('path')
@@ -531,17 +611,21 @@ def start(
 
   @app.route('/apipost/v1/update_config', methods=['POST'])
   def update_config():
+    nonlocal config
     config_data = flask.request.json
-    if config and config_data:
+    if config_data:
+      if config is None:
+        config = ModelExplorerConfig()
       config.set_transferrable_data(config_data)
 
+      config_query = '&'.join(
+          _build_config_query_params(config, include_empty_data=True)
+      )
       # Ask UI to refresh page with the new url.
       server_directive_dispatcher.broadcast(
           json.dumps({
               'name': 'refreshPage',
-              'url': auth.add_token_to_url(
-                  f'/?data={config.to_url_param_value()}', auth_token
-              ),
+              'url': auth.add_token_to_url(f'/?{config_query}', auth_token),
           })
       )
 
@@ -689,7 +773,7 @@ def start(
     server_address = f'http://{host}:{port}'
     url_params: list[str] = []
     if config is not None and config.has_data_to_encode_in_url():
-      url_params.append(f'data={config.to_url_param_value()}')
+      url_params.extend(_build_config_query_params(config))
     if auth_token is not None:
       url_params.append(auth.token_query_param(auth_token))
 
@@ -746,7 +830,7 @@ def start(
     """
     data_param = ''
     if config is not None and config.has_data_to_encode_in_url():
-      data_param = f'data={config.to_url_param_value()}'
+      data_param = '&'.join(_build_config_query_params(config))
     token_param = ''
     if auth_token is not None:
       token_param = auth.token_query_param(auth_token)
