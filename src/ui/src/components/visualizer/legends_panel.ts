@@ -21,15 +21,21 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  computed,
   effect,
+  inject,
   Input,
+  Signal,
   signal,
   viewChildren,
 } from '@angular/core';
 import {MatIconModule} from '@angular/material/icon';
+import {MatTooltipModule} from '@angular/material/tooltip';
 
 import {AppService} from './app_service';
-import {CustomLegendItem} from './common/types';
+import {CustomLegendItem, ShowOnEdgeItemType} from './common/types';
+import {DiffStateService} from './diff_state_service';
+import {SyncNavigationService} from './sync_navigation_service';
 
 /**
  * The panel that shows the lengends.
@@ -37,7 +43,7 @@ import {CustomLegendItem} from './common/types';
 @Component({
   standalone: true,
   selector: 'legends-panel',
-  imports: [CommonModule, MatIconModule],
+  imports: [CommonModule, MatIconModule, MatTooltipModule],
   templateUrl: './legends_panel.ng.html',
   styleUrls: ['./legends_panel.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -52,11 +58,50 @@ export class LegendsPanel {
 
   protected showPanel = signal<boolean>(true);
   protected showDivider = signal<boolean>(true);
+  readonly diffLegendCollapsed = signal<boolean>(false);
+
+  private readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
+  private readonly syncNavigationService = inject(SyncNavigationService, {
+    optional: true,
+  });
+
+  readonly showDiffLegends: Signal<boolean>;
+  readonly showMappedTensorLegends: Signal<boolean>;
 
   constructor(
     private readonly appService: AppService,
     private readonly changeDetectorRef: ChangeDetectorRef,
   ) {
+    this.showDiffLegends = computed<boolean>(() => {
+      this.syncNavigationService?.mode();
+      this.syncNavigationService?.mappingRevision();
+      this.syncNavigationService?.matchNodeIdHighlightDiffs();
+      this.appService.panes();
+      return this.diffStateService?.isActive() === true;
+    });
+    this.showMappedTensorLegends = computed<boolean>(() => {
+      const panes = this.appService.panes();
+      this.syncNavigationService?.mode();
+      this.syncNavigationService?.mappingRevision();
+      const paneIndex = panes.findIndex((p) => p.id === this.paneId);
+      const pane = paneIndex >= 0 ? panes[paneIndex] : undefined;
+      const showOnEdgeItem =
+        this.appService.getShowOnEdgeItem(this.paneId, this.paneId) ??
+        this.appService.getSavedShowOnEdgeItem();
+      if (
+        showOnEdgeItem?.type !== ShowOnEdgeItemType.TENSOR_BADGES ||
+        !pane?.modelGraph?.id
+      ) {
+        return false;
+      }
+      const mapped = this.syncNavigationService?.getMappedTensorRefsForPane(
+        paneIndex,
+        pane.modelGraph.id,
+      );
+      return mapped != null && mapped.size > 0;
+    });
     effect(() => {
       const pane = this.appService.getPaneById(this.paneId);
       if (!pane) {
@@ -78,8 +123,11 @@ export class LegendsPanel {
 
     effect(() => {
       const legendItems = this.legendItems();
+      const hasDiffLegends = this.showDiffLegends();
       this.showDivider.set(legendItems.length > 0);
-      this.showPanel.set(legendItems.length > 0 || !this.hideShortcuts);
+      this.showPanel.set(
+        legendItems.length > 0 || !this.hideShortcuts || hasDiffLegends,
+      );
     });
   }
 
@@ -152,5 +200,23 @@ export class LegendsPanel {
 
   get customLegendItems(): CustomLegendItem[] {
     return this.appService.config()?.legendConfig?.customLegendItems ?? [];
+  }
+
+  toggleDiffLegendCollapsed(): void {
+    this.diffLegendCollapsed.update((collapsed) => !collapsed);
+  }
+
+  get diffAddedBorderColor(): string {
+    return (
+      this.syncNavigationService?.getSyncNavigationData()
+        ?.newNodesBorderColor ?? 'var(--me-diff-added-color)'
+    );
+  }
+
+  get diffDeletedBorderColor(): string {
+    return (
+      this.syncNavigationService?.getSyncNavigationData()
+        ?.deletedNodesBorderColor ?? 'var(--me-diff-deleted-color)'
+    );
   }
 }

@@ -67,6 +67,7 @@ import {
 import {type VisualizerConfig} from './common/visualizer_config';
 import {type VisualizerUiState} from './common/visualizer_ui_state';
 import {WorkerEventType} from './common/worker_events';
+import {DiffStateService} from './diff_state_service';
 import {ME_HOST_ISOLATED} from './host_isolation';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
 import {NodeStylerService} from './node_styler_service';
@@ -164,6 +165,7 @@ export abstract class ModelGraphVisualizerBase
   readonly isWebGlAvailable = isWebGlAvailable();
 
   readonly appService = inject(AppService);
+  readonly diffStateService = inject(DiffStateService);
   readonly syncNavigationService = inject(SyncNavigationService);
   readonly changeDetectorRef = inject(ChangeDetectorRef);
   readonly destroyRef = inject(DestroyRef);
@@ -339,6 +341,10 @@ export abstract class ModelGraphVisualizerBase
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((detail) => {
         this.tensorSelected.emit(detail);
+        this.syncNavigationService.updateTensorNavigationSource({
+          paneIndex: detail.paneIndex,
+          tensor: detail.tensor,
+        });
       });
 
     this.tensorDecorationService.tensorHovered$
@@ -351,6 +357,10 @@ export abstract class ModelGraphVisualizerBase
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((detail) => {
         this.selectionDismissed.emit(detail);
+        this.syncNavigationService.updateTensorNavigationSource({
+          paneIndex: detail.paneIndex,
+          tensor: null,
+        });
       });
 
     this.initThreejs();

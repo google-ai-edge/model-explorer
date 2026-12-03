@@ -161,6 +161,7 @@ declare global {
 export * from '../components/visualizer/common/edge_overlays';
 export * from '../components/visualizer/common/input_graph';
 export * from '../components/visualizer/common/sync_navigation';
+export {TaskType} from '../components/visualizer/common/task';
 export * from '../components/visualizer/common/tensor_decoration';
 export type {TensorRef} from '../components/visualizer/common/tensor_ref';
 export * from '../components/visualizer/common/types';

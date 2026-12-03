@@ -121,6 +121,92 @@ export declare interface SyncNavigationData extends TaskData {
    */
   newNodesBorderColor?: string;
   newNodesBorderWidth?: number;
+
+  /**
+   * Optional schema version for Mapping v2 payloads.
+   *
+   * Precedence: `mappings` (v2) > `mappingEntries` > `mapping`.
+   */
+  version?: 2;
+
+  /**
+   * Mapping v2 specification supporting unified node + output-port endpoints,
+   * explicit side bindings (`source` / `target`), directionality, diff `kind`
+   * overrides, `origin`, and `label`.
+   *
+   * Supersedes `mappingEntries` and `mapping` when present.
+   */
+  mappings?: SyncNavigationGraphMapping[];
+
+  /** Optional configuration for op-node diff state fingerprinting. */
+  diff?: DiffConfig;
+}
+
+/**
+ * A node or output-tensor endpoint in a Mapping v2 entry.
+ *
+ * Omitting `outputId` addresses a node; providing `outputId` addresses that
+ * node's output tensor/port.
+ */
+export declare interface SyncNavigationEndpoint {
+  collection?: string;
+  graphId?: string;
+  nodeId: string;
+  /** Present: an output tensor/port. Absent: the node. */
+  outputId?: string;
+}
+
+/** Graph/collection binding for one side of a Mapping v2 graph mapping. */
+export declare interface SyncNavigationSide {
+  collection?: string;
+  graphId?: string;
+  label?: string;
+}
+
+/** Explicit semantic classification override for a Mapping v2 entry. */
+export type SyncNavigationMappingKind =
+  | 'identical'
+  | 'modified'
+  | 'transformed'
+  | 'fused'
+  | 'split';
+
+/**
+ * Provenance of a Mapping v2 correspondence.
+ *
+ * Shown as "matched by" in the InfoPanel Differences section and breaks
+ * conflicts for Diff State counterpart selection using priority
+ * `manual` > `converter` > `heuristic` > `node_id`.
+ */
+export type SyncNavigationMappingOrigin =
+  | 'manual'
+  | 'converter'
+  | 'node_id'
+  | 'heuristic';
+
+/** A Mapping v2 correspondence entry between `from` and `to` endpoints (n:m). */
+export declare interface SyncNavigationMappingEntryV2 {
+  from: SyncNavigationEndpoint[];
+  to: SyncNavigationEndpoint[];
+  direction?: 'both' | 'forward';
+  kind?: SyncNavigationMappingKind;
+  /** Shown as "matched by"; conflict priority manual > converter > heuristic > node_id. */
+  origin?: SyncNavigationMappingOrigin;
+  /** Row title in the InfoPanel "Differences" section. */
+  label?: string;
+}
+
+/** A Mapping v2 block binding optional `source` and `target` sides to entries. */
+export declare interface SyncNavigationGraphMapping {
+  source?: SyncNavigationSide;
+  target?: SyncNavigationSide;
+  entries: SyncNavigationMappingEntryV2[];
+}
+
+/** Configuration options for op-node diff fingerprinting. */
+export declare interface DiffConfig {
+  /** Extra attribute keys excluded from the *modified* fingerprint. */
+  ignoreAttrKeys?: string[];
 }
 
 /**

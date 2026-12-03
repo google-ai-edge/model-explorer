@@ -114,6 +114,7 @@ import {
   WorkerEvent,
   WorkerEventType,
 } from './common/worker_events';
+import {DiffStateService} from './diff_state_service';
 import {DragArea} from './drag_area';
 import {ME_HOST_ISOLATED} from './host_isolation';
 import {genIoTreeData, IoTree} from './io_tree';
@@ -134,6 +135,10 @@ import {
 } from './visualizer_theme_service';
 import {WebglEdges} from './webgl_edges';
 import {WebglRendererAttrsTableService} from './webgl_renderer_attrs_table_service';
+import {
+  RenderedDiffMarkerInfo,
+  WebglRendererDiffMarkersService,
+} from './webgl_renderer_diff_markers_service';
 import {WebglRendererEdgeOverlaysService} from './webgl_renderer_edge_overlays_service';
 import {
   RenderedTensorBadgeEntry,
@@ -273,6 +278,8 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   ioPickerMatTooltip!: MatTooltip;
   @ViewChild('tensorBadgeMatTooltip', {static: false})
   tensorBadgeMatTooltip?: MatTooltip;
+  @ViewChild('diffMarkerMatTooltip', {static: false})
+  diffMarkerMatTooltip?: MatTooltip;
   @ViewChild('moreActionsMenuTrigger', {static: true})
   moreActionsMenuTrigger!: MatMenuTrigger;
   @ViewChild('rangeZoomDragArea', {static: true})
@@ -283,10 +290,13 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   svgZoomTarget!: ElementRef<SVGAElement>;
 
   readonly appService: AppService = inject(AppService);
-  private readonly threejsService: ThreejsService = inject(ThreejsService);
+  readonly threejsService: ThreejsService = inject(ThreejsService);
   readonly visualizerThemeService = inject(VisualizerThemeService);
   private readonly hostIsolated = inject(ME_HOST_ISOLATED);
   private readonly paneRendererRegistry = inject(PaneRendererRegistry);
+  readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
   private readonly tensorDecorationService = inject(TensorDecorationService, {
     optional: true,
   });
@@ -348,6 +358,15 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   tensorBadgeTooltip = '';
   tensorBadgeTooltipPosition: 'above' | 'below' = 'above';
 
+  diffMarkerTop = -1000;
+  diffMarkerLeft = -1000;
+  diffMarkerWidth = 0;
+  diffMarkerHeight = 0;
+  diffMarkerTooltip = '';
+
+  private graphAnimationSeq = 0;
+  private activeGraphAnimationId = 0;
+
   subgraphIndicatorTop = -1000;
   subgraphIndicatorLeft = -1000;
   subgraphIndicatorWidth = 0;
@@ -398,6 +417,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
   private readonly mousePos = new THREE.Vector2();
   private readonly syncNavigationRelatedNodesHighlights!: WebglRendererHighlightNodesService;
   private readonly syncNavigationDiffHighlights!: WebglRendererHighlightNodesService;
+  readonly webglRendererDiffMarkersService!: WebglRendererDiffMarkersService;
+  private readonly coSelectedSyncNodeIds = new Set<string>();
+  private readonly activeSyncedDiffNodeIds = new Set<string>();
   private draggingArea = false;
   hoveredNodeId = '';
   private hoveredGroupNodeIconId = '';
@@ -518,7 +540,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     private readonly webglRendererNdpService: WebglRendererNdpService,
     private readonly webglRendererSearchResultsService: WebglRendererSearchResultsService,
     private readonly webglRendererSnapshotService: WebglRendererSnapshotService,
-    private readonly webglRendererSubgraphSelectionService: WebglRendererSubgraphSelectionService,
+    readonly webglRendererSubgraphSelectionService: WebglRendererSubgraphSelectionService,
     readonly webglRendererThreejsService: WebglRendererThreejsService,
     private readonly workerService: WorkerService,
   ) {
@@ -543,6 +565,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.syncNavigationDiffHighlights = new WebglRendererHighlightNodesService(
       this,
       -WEBGL_ELEMENT_Y_FACTOR * 0.35,
+    );
+    this.webglRendererDiffMarkersService = new WebglRendererDiffMarkersService(
+      this,
     );
 
     this.workerService.worker.addEventListener(
@@ -668,6 +693,23 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       const selectedNodeChanged = this.selectedNodeId !== selectedNodeId;
       this.selectedNodeId = selectedNodeId;
 
+      let clearedActiveSyncMarkers = false;
+      if (selectedNodeChanged) {
+        if (
+          this.coSelectedSyncNodeIds.size > 0 &&
+          !this.coSelectedSyncNodeIds.has(this.selectedNodeId)
+        ) {
+          this.coSelectedSyncNodeIds.clear();
+        }
+        if (
+          this.activeSyncedDiffNodeIds.size > 0 &&
+          !this.activeSyncedDiffNodeIds.has(this.selectedNodeId)
+        ) {
+          this.activeSyncedDiffNodeIds.clear();
+          clearedActiveSyncMarkers = true;
+        }
+      }
+
       if (this.tracing) {
         if (this.selectedNodeId) {
           this.webglRendererIoTracingService.genTracingData();
@@ -682,6 +724,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.webglRendererIdenticalLayerService.updateIdenticalLayerIndicators();
       this.webglRendererEdgeOverlaysService.updateOverlaysData();
       this.updateNodesStyles();
+      if (clearedActiveSyncMarkers) {
+        this.renderDiffHighlights();
+      }
       this.webglRendererEdgeTensorsService.renderEdgeTensors(
         new Set(this.renderedEdgeIdsToHide),
         /* restyleOnly= */ true,
@@ -835,7 +880,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         paneIndex,
         this.curModelGraph?.id,
       );
+      this.tensorDecorationService.getSyncedHighlightTensors(this.paneId);
       this.tensorDecorationService.getSelectedTensor(this.paneId);
+      this.syncNavigationService.mode();
+      this.syncNavigationService.mappingRevision();
 
       untracked(() => {
         if (
@@ -892,22 +940,32 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((data) => {
         this.syncNavigationRelatedNodesHighlights.clearNodeHighlights();
+        const hadCoSelected = this.coSelectedSyncNodeIds.size > 0;
+        const hadActiveMarkers = this.activeSyncedDiffNodeIds.size > 0;
+        this.coSelectedSyncNodeIds.clear();
+        this.activeSyncedDiffNodeIds.clear();
 
         if (!data) {
+          this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
           return;
         }
 
         // Handle the case when the current pane is not the source pane, i.e.
         // when a node is selected in the other pane.
-        if (data.paneIndex !== this.appService.getPaneIndexById(this.paneId)) {
+        const myPaneIndex = this.appService.getPaneIndexById(this.paneId);
+        if (data.paneIndex !== myPaneIndex) {
           // Clicking on the empty space. Hide the no mapped node message.
           if (data.nodeId === '') {
             this.syncNavigationService.setShowNoMappedNodeMessage(false);
+            this.flushClearedCoSelectedSyncState(
+              hadCoSelected,
+              hadActiveMarkers,
+            );
           }
           // Clicking on a node.
           else {
             const mappedNodeIds = this.syncNavigationService
-              .getMappedNodeIds(data.paneIndex, data.nodeId)
+              .getMappedNodeIds(data.paneIndex, data.nodeId, myPaneIndex)
               .filter((nodeId) => this.curModelGraph.nodesById[nodeId] != null);
             // Mapped to a single node.
             if (mappedNodeIds.length < 2) {
@@ -915,6 +973,19 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
               const mappedNode = this.curModelGraph.nodesById[mappedNodeId];
               const hideInLayout =
                 isOpNode(mappedNode) && mappedNode.hideInLayout;
+              const isActiveCounterpart =
+                mappedNode != null &&
+                !hideInLayout &&
+                this.isV2DefaultCoSelectedSync() &&
+                this.isTargetNodeInMultiNodeSync(
+                  data.paneIndex,
+                  data.nodeId,
+                  myPaneIndex,
+                  mappedNodeId,
+                );
+              if (isActiveCounterpart) {
+                this.activeSyncedDiffNodeIds.add(mappedNodeId);
+              }
               if (
                 mappedNode &&
                 mappedNode.id !== this.selectedNodeId &&
@@ -927,6 +998,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
               } else {
                 this.syncNavigationService.setShowNoMappedNodeMessage(false);
               }
+              this.flushClearedCoSelectedSyncState(
+                hadCoSelected,
+                hadActiveMarkers || isActiveCounterpart,
+              );
             }
             // Mapped to a list of nodes.
             else {
@@ -943,12 +1018,126 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         // event.
         else {
           const nodeId = data.nodeId;
-          const relatedNodeIds = this.syncNavigationService
-            .getRelatedNodeIdsFromTheSameSide(data.paneIndex, nodeId)
-            .filter((nodeId) => this.curModelGraph.nodesById[nodeId] != null);
+          const relatedNodeIds =
+            nodeId === ''
+              ? []
+              : this.syncNavigationService
+                  .getRelatedNodeIdsFromTheSameSide(data.paneIndex, nodeId)
+                  .filter((id) => this.curModelGraph.nodesById[id] != null);
           if (relatedNodeIds.length > 1) {
             this.revealAndHighlightNodes(relatedNodeIds, nodeId, false);
+          } else {
+            const isActiveSource =
+              nodeId !== '' &&
+              this.isV2DefaultCoSelectedSync() &&
+              this.isSourceNodeInMultiNodeSync(myPaneIndex, nodeId);
+            if (isActiveSource) {
+              this.activeSyncedDiffNodeIds.add(nodeId);
+            }
+            this.flushClearedCoSelectedSyncState(
+              hadCoSelected,
+              hadActiveMarkers || isActiveSource,
+            );
           }
+        }
+      });
+
+    // Handle cross-pane tensor selection sync (Mapping v2 Resolution Step 4).
+    this.syncNavigationService.tensorNavigationSourceChanged$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((data) => {
+        if (!data || !this.curModelGraph) {
+          return;
+        }
+        const myPaneIndex = this.appService.getPaneIndexById(this.paneId);
+        if (myPaneIndex < 0) {
+          return;
+        }
+        // Every tensor transition drops the node co-selection (tonal fills,
+        // active markers, or legacy rings) that a previous multi-producer
+        // tensor sync revealed; only the multi-producer path re-creates it.
+        this.syncNavigationRelatedNodesHighlights.clearNodeHighlights();
+        const hadCoSelected = this.coSelectedSyncNodeIds.size > 0;
+        const hadActiveMarkers = this.activeSyncedDiffNodeIds.size > 0;
+        this.coSelectedSyncNodeIds.clear();
+        this.activeSyncedDiffNodeIds.clear();
+        if (data.paneIndex === myPaneIndex) {
+          this.tensorDecorationService?.setSyncedHighlightTensors(
+            this.paneId,
+            [],
+          );
+          this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
+          return;
+        }
+        if (!data.tensor) {
+          this.tensorDecorationService?.setSyncedHighlightTensors(
+            this.paneId,
+            [],
+          );
+          this.tensorDecorationService?.setSelectedTensor(null, myPaneIndex);
+          this.syncNavigationService.setShowNoMappedNodeMessage(false);
+          this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
+          return;
+        }
+
+        const endpoints = this.syncNavigationService
+          .getMappedTensorEndpoints(data.paneIndex, data.tensor, myPaneIndex)
+          .filter((ep) => {
+            const node = this.curModelGraph.nodesById[ep.nodeId];
+            return node != null && !(isOpNode(node) && node.hideInLayout);
+          });
+        if (endpoints.length === 0) {
+          this.tensorDecorationService?.setSyncedHighlightTensors(
+            this.paneId,
+            [],
+          );
+          this.tensorDecorationService?.setSelectedTensor(null, myPaneIndex);
+          this.syncNavigationService.setShowNoMappedNodeMessage(true);
+          this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
+          return;
+        }
+
+        const tensorEndpoints = endpoints.filter(
+          (ep) => ep.outputId != null && ep.outputId !== '',
+        );
+        const producerNodeIds = [...new Set(endpoints.map((ep) => ep.nodeId))];
+
+        if (tensorEndpoints.length > 0) {
+          const mappedRefs = tensorEndpoints.map((ep) => ({
+            graphId: this.curModelGraph.id,
+            nodeId: ep.nodeId,
+            outputId: ep.outputId!,
+          }));
+          this.tensorDecorationService?.setSyncedHighlightTensors(
+            this.paneId,
+            mappedRefs,
+          );
+          this.tensorDecorationService?.setSelectedTensor(
+            mappedRefs[0],
+            myPaneIndex,
+          );
+        } else {
+          this.tensorDecorationService?.setSyncedHighlightTensors(
+            this.paneId,
+            [],
+          );
+          this.tensorDecorationService?.setSelectedTensor(null, myPaneIndex);
+        }
+
+        this.syncNavigationService.setShowNoMappedNodeMessage(false);
+        if (producerNodeIds.length <= 1) {
+          this.flushClearedCoSelectedSyncState(hadCoSelected, hadActiveMarkers);
+        }
+        if (producerNodeIds.length === 1) {
+          if (producerNodeIds[0] !== this.selectedNodeId) {
+            this.revealNode(producerNodeIds[0], false);
+          }
+        } else if (producerNodeIds.length > 1) {
+          this.revealAndHighlightNodes(
+            producerNodeIds,
+            producerNodeIds[0],
+            true,
+          );
         }
       });
 
@@ -974,13 +1163,34 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.savedShowDiffHighlightsInMatchNodeIdMode =
         curShowDiffHighlightsInMatchNodeIdMode;
 
+      const useV2CoSelected = this.isV2DefaultCoSelectedSync();
+      // Co-selected siblings and active markers were resolved against the
+      // previous mode/data, so drop them on every change (v2 → v2 included).
+      const hadCoSelected = this.coSelectedSyncNodeIds.size > 0;
+      this.coSelectedSyncNodeIds.clear();
+      this.activeSyncedDiffNodeIds.clear();
+      if (useV2CoSelected || curMode === SyncNavigationMode.DISABLED) {
+        this.syncNavigationRelatedNodesHighlights.clearNodeHighlights();
+      }
+      if (hadCoSelected && this.curModelGraph) {
+        this.updateNodesStyles();
+      }
+      untracked(() => {
+        this.clearSyncedTensorState();
+      });
+
       this.renderDiffHighlights();
+      if (this.curModelGraph && this.webglRendererThreejsService.camera) {
+        this.webglRendererThreejsService.render();
+      }
     });
 
-    // Re-render diff highlights when graph changes in panes, e.g. when a new
-    // graph is loaded in a pane, or when a pane is closed.
+    // Re-render diff highlights when graph changes in panes, active pane
+    // switches in N-pane mode, or mapping revision updates.
     effect(() => {
-      const key = this.paneGraphTitlesKey();
+      this.paneGraphTitlesKey();
+      this.appService.selectedPaneId();
+      this.syncNavigationService.mappingRevision();
       untracked(() => {
         this.renderDiffHighlights();
       });
@@ -1064,6 +1274,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     const initGraphFn = (nodeIdToZoomInto?: string) => {
       this.updateNodesAndEdgesToRender();
       this.renderGraph();
+      this.renderDiffHighlights();
       this.webglRendererEdgeTensorsService.renderEdgeTensors(
         new Set(this.renderedEdgeIdsToHide),
       );
@@ -1234,6 +1445,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.messageEventListener,
     );
 
+    this.coSelectedSyncNodeIds.clear();
+    this.activeSyncedDiffNodeIds.clear();
+    this.webglRendererDiffMarkersService.clear();
     this.webglRendererThreejsService.dispose();
 
     document.body.style.cursor = 'default';
@@ -1425,6 +1639,8 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.setHoveredNodeId('');
     this.updateNodesStyles();
     this.handleHoveredGroupNodeIconChanged();
+    this.webglRendererDiffMarkersService.clearHover();
+    this.handleHoveredDiffMarkerChanged(undefined);
     this.webglRendererEdgeTensorsService.clearHover();
     this.handleHoveredTensorBadgeChanged(undefined);
     this.webglRendererThreejsService.render();
@@ -1993,6 +2209,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     if (progress !== 0 && this.tensorBadgeTooltip !== '') {
       this.handleHoveredTensorBadgeChanged(undefined);
     }
+    this.webglRendererDiffMarkersService.setTextsVisible(progress === 0);
+    if (progress !== 0 && this.diffMarkerTooltip !== '') {
+      this.handleHoveredDiffMarkerChanged(undefined);
+    }
   }
 
   showIoTree(
@@ -2448,6 +2668,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     else {
       this.renderGraph();
       this.updateNodesStyles();
+      this.renderDiffHighlights();
       this.webglRendererEdgeTensorsService.renderEdgeTensors(
         new Set(this.renderedEdgeIdsToHide),
       );
@@ -2565,7 +2786,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         extraMeshesToSkip.push(arrowHeadsMesh);
       }
     }
-    this.clearScene(extraMeshesToSkip);
+    this.clearScene(extraMeshesToSkip, /* preserveSyncSelection= */ true);
 
     if (!options?.skipReRenderEdges) {
       this.renderEdges();
@@ -2603,9 +2824,23 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     this.webglRendererSubgraphSelectionService.renderSubgraphSelectedNodeMarkers();
     this.updateNodeBgColorWhenFar();
 
+    const animationId = ++this.graphAnimationSeq;
+    this.activeGraphAnimationId = animationId;
     this.animateIntoPositions((t) => {
       this.updateAnimatinProgress(t, options);
+      if (t >= 1 && this.activeGraphAnimationId === animationId) {
+        this.activeGraphAnimationId = 0;
+      }
     });
+  }
+
+  /**
+   * Whether a `renderGraph()` animation is in progress. While it runs it
+   * forwards progress to services such as diff markers, so they must not start
+   * a second animation loop.
+   */
+  isGraphAnimationRunning(): boolean {
+    return this.activeGraphAnimationId !== 0;
   }
 
   renderAll(options?: RenderGraphOptions) {
@@ -3206,6 +3441,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       this.edges.updateAnimationProgress(t);
     }
     this.webglRendererEdgeTensorsService.updateAnimationProgress(t);
+    this.webglRendererDiffMarkersService.updateAnimationProgress(t);
   }
 
   private handleMouseMove(event: MouseEvent) {
@@ -3270,6 +3506,44 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.handleHoveredTensorBadgeChanged(badgeEntry);
       },
     );
+
+    // Intersect with v2 diff corner markers (non-blocking hover tooltip only).
+    this.webglRendererDiffMarkersService.raycast(
+      this.webglRendererThreejsService.raycaster,
+      (markerInfo) => {
+        this.handleHoveredDiffMarkerChanged(markerInfo);
+      },
+    );
+  }
+
+  private handleHoveredDiffMarkerChanged(markerInfo?: RenderedDiffMarkerInfo) {
+    this.diffMarkerTop = -1000;
+    this.diffMarkerLeft = -1000;
+    this.diffMarkerWidth = 0;
+    this.diffMarkerHeight = 0;
+    this.diffMarkerTooltip = '';
+
+    if (markerInfo) {
+      const {x, y} = this.webglRendererThreejsService.convertScenePosToScreen(
+        markerInfo.bound.x - markerInfo.bound.width / 2,
+        markerInfo.bound.y - markerInfo.bound.height / 2,
+      );
+      const {x: right, y: bottom} =
+        this.webglRendererThreejsService.convertScenePosToScreen(
+          markerInfo.bound.x + markerInfo.bound.width / 2,
+          markerInfo.bound.y + markerInfo.bound.height / 2,
+        );
+      this.diffMarkerTop = y;
+      this.diffMarkerLeft = x;
+      this.diffMarkerWidth = right - x;
+      this.diffMarkerHeight = bottom - y;
+      this.diffMarkerTooltip = markerInfo.tooltip;
+      this.changeDetectorRef.detectChanges();
+      this.diffMarkerMatTooltip?.show();
+      return;
+    }
+    this.diffMarkerMatTooltip?.hide();
+    this.changeDetectorRef.detectChanges();
   }
 
   private handleHoveredTensorBadgeChanged(
@@ -3522,6 +3796,9 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.nodeBodies.updateBorderWidth([nodeId], IO_HIGHLIGHT_BORDER_WIDTH);
       }
     }
+    // Co-selected 1:N / N:1 sync siblings (Mapping v2 default styling, leaving
+    // I/O edge arrows, primary selection, NDP fills, and custom op bgs intact).
+    this.applyCoSelectedSyncNodeStyles();
     // Hide all rendered edges to better shown highlighted edges.
     const ids = [
       ...this.webglRendererIoHighlightService.inputsRenderedEdges,
@@ -3643,7 +3920,10 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     animate();
   }
 
-  private clearScene(extraMeshesToSkip: three.Object3D[] = []) {
+  private clearScene(
+    extraMeshesToSkip: three.Object3D[] = [],
+    preserveSyncSelection = false,
+  ) {
     // Remove all meshes from the scene and dispose their geometries and
     // materials.
     //
@@ -3657,9 +3937,15 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
       ...extraMeshesToSkip,
     ];
     this.webglRendererThreejsService.clearScene(selfManagedMeshes);
+    this.webglRendererDiffMarkersService.clear();
     this.webglRendererEdgeTensorsService.clear();
     if (this.tensorBadgeTooltip != null && this.tensorBadgeTooltip !== '') {
       this.handleHoveredTensorBadgeChanged(undefined);
+    }
+    if (!preserveSyncSelection) {
+      this.coSelectedSyncNodeIds?.clear();
+      this.activeSyncedDiffNodeIds?.clear();
+      this.syncNavigationRelatedNodesHighlights?.clearNodeHighlights();
     }
 
     this.updateNodesStylesSavedSelectedNodeId = '';
@@ -4124,6 +4410,31 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
         this.curModelGraph,
         ZOOM_FIT_ON_NODE_DURATION,
       );
+      if (this.isV2DefaultCoSelectedSync()) {
+        this.syncNavigationRelatedNodesHighlights.clearNodeHighlights();
+        this.coSelectedSyncNodeIds.clear();
+        this.activeSyncedDiffNodeIds.clear();
+        for (const id of nodeIds) {
+          this.coSelectedSyncNodeIds.add(id);
+          this.activeSyncedDiffNodeIds.add(id);
+        }
+        if (nodeIdToSelect) {
+          this.selectedNodeId = nodeIdToSelect;
+          this.appService.selectNode(this.paneId, {
+            nodeId: nodeIdToSelect,
+            rendererId: this.rendererId,
+            isGroupNode: isGroupNode(
+              this.curModelGraph.nodesById[nodeIdToSelect],
+            ),
+            triggerNavigationSync: false,
+          });
+        }
+        this.webglRendererIoHighlightService.updateIncomingAndOutgoingHighlights();
+        this.updateNodesStyles();
+        this.renderDiffHighlights();
+        this.webglRendererThreejsService.render();
+        return;
+      }
       // Select the first node in the list.
       if (nodeIdToSelect) {
         this.appService.selectNode(this.paneId, {
@@ -4135,7 +4446,7 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
           triggerNavigationSync: false,
         });
       }
-      // Highlight nodes.
+      // Highlight nodes (legacy v1 or explicit relatedNodesBorderColor).
       this.syncNavigationRelatedNodesHighlights.setNodeHighlights(
         nodeIds.reduce(
           (acc, nodeId) => {
@@ -4218,14 +4529,28 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     }
   }
 
+  /** Re-runs v2 diff corner marker placement when subgraph selection chrome shifts. */
+  handleSubgraphSelectionMarkersChanged() {
+    if (
+      this.curModelGraph &&
+      this.syncNavigationService.getSyncNavigationData()?.version === 2 &&
+      this.diffStateService?.isActive()
+    ) {
+      this.renderDiffHighlights();
+      this.webglRendererThreejsService.render();
+    }
+  }
+
   /**
-   * Renders diff highlights on nodes based on the current sync navigation mode.
+   * Renders diff highlights on nodes based on the active sync navigation mode.
    *
-   * This function checks if the current sync navigation mode is enabled. If it
-   * is, it iterates through all nodes in the current model graph. For each
-   * node, it checks if it's rendered and if it has mapped nodes in the other
-   * pane. If all mapped nodes are missing in the other pane, it highlights the
-   * current node with a specific border color and width to indicate a diff.
+   * - Mapping v2 (`version === 2` with `showDiffHighlights: true`): uses
+   *   `DiffStateService` to paint `added`, `deleted`, `modified`, and
+   *   `transformed` op nodes with `--me-diff-*` theme tokens (honoring v1
+   *   `deletedNodesBorderColor`/`newNodesBorderColor` overrides).
+   * - Pure v1 inputs (`mapping`, `mappingEntries`, or `MATCH_NODE_ID` without
+   *   `version: 2`): preserves the exact legacy deleted/added-only presence
+   *   rule, colors, and widths for byte-identical compatibility.
    */
   private renderDiffHighlights() {
     const paneIndex = this.paneIndex();
@@ -4235,40 +4560,63 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
     const showDiffHighlights =
       curSyncNavigationData?.showDiffHighlights ||
       this.syncNavigationService.getShowDiffHighlightsInMatchNodeIdMode();
+
     if (
-      this.paneCount() === 2 &&
+      this.paneCount() >= 2 &&
       showDiffHighlights &&
-      this.syncNavigationService.mode() !== SyncNavigationMode.DISABLED
+      this.syncNavigationService.mode() !== SyncNavigationMode.DISABLED &&
+      this.curModelGraph
     ) {
-      for (const node of this.curModelGraph.nodes) {
-        if (!this.isNodeRendered(node.id)) {
-          continue;
+      const deletedWidth =
+        curSyncNavigationData?.deletedNodesBorderWidth ??
+        DEFAULT_HIGHLIGHT_NODES_BORDER_WIDTH;
+      const addedWidth =
+        curSyncNavigationData?.newNodesBorderWidth ??
+        DEFAULT_HIGHLIGHT_NODES_BORDER_WIDTH;
+
+      if (curSyncNavigationData?.version === 2) {
+        this.syncNavigationDiffHighlights.clearNodeHighlights();
+        if (this.diffMarkerTooltip !== '') {
+          this.handleHoveredDiffMarkerChanged(undefined);
         }
-        const mappedNodeIds = this.syncNavigationService.getMappedNodeIds(
-          paneIndex,
-          node.id,
-        );
-        const otherGraph =
-          this.appService.panes()[paneIndex === 0 ? 1 : 0].modelGraph;
-        if (otherGraph) {
+        if (this.diffStateService?.isActive()) {
+          this.webglRendererDiffMarkersService?.renderDiffMarkers(
+            paneIndex,
+            curSyncNavigationData,
+            this.activeSyncedDiffNodeIds,
+          );
+        } else {
+          this.webglRendererDiffMarkersService?.clear();
+        }
+        return;
+      }
+
+      this.webglRendererDiffMarkersService?.clear();
+      // Legacy v1 path: deleted/added-only presence rule with v1 colors/widths.
+      const otherPaneIndex =
+        this.syncNavigationService.getDefaultTargetPaneIndex(paneIndex);
+      const otherGraph = this.appService.panes()[otherPaneIndex]?.modelGraph;
+      if (otherGraph) {
+        for (const node of this.curModelGraph.nodes) {
+          if (!this.isNodeRendered(node.id)) {
+            continue;
+          }
+          const mappedNodeIds = this.syncNavigationService.getMappedNodeIds(
+            paneIndex,
+            node.id,
+            otherPaneIndex,
+          );
           let allMappedNodesMissing = true;
-          // Check if any of the mapped nodes exists in the other graph.
           for (const mappedNodeId of mappedNodeIds) {
             if (otherGraph.nodesById[mappedNodeId]) {
               allMappedNodesMissing = false;
               break;
             }
           }
-          // If all mapped nodes are missing, highlight the current node.
           if (allMappedNodesMissing) {
             curHighlights[node.id] = {
               nodeId: node.id,
-              borderWidth:
-                paneIndex === 0
-                  ? (curSyncNavigationData?.deletedNodesBorderWidth ??
-                    DEFAULT_HIGHLIGHT_NODES_BORDER_WIDTH)
-                  : (curSyncNavigationData?.newNodesBorderWidth ??
-                    DEFAULT_HIGHLIGHT_NODES_BORDER_WIDTH),
+              borderWidth: paneIndex === 0 ? deletedWidth : addedWidth,
               borderColor:
                 paneIndex === 0
                   ? (curSyncNavigationData?.deletedNodesBorderColor ??
@@ -4279,7 +4627,202 @@ export class WebglRenderer implements OnInit, OnChanges, OnDestroy {
           }
         }
       }
+    } else {
+      this.webglRendererDiffMarkersService?.clear();
+      if (this.diffMarkerTooltip !== '') {
+        this.handleHoveredDiffMarkerChanged(undefined);
+      }
     }
     this.syncNavigationDiffHighlights.setNodeHighlights(curHighlights, true);
+  }
+
+  /**
+   * Whether active sync navigation uses Mapping v2 default co-selected tonal
+   * styling (legacy v1 and explicit `relatedNodesBorderColor` keep outer rings).
+   */
+  private isV2DefaultCoSelectedSync(): boolean {
+    if (this.syncNavigationService.mode() === SyncNavigationMode.DISABLED) {
+      return false;
+    }
+    const data = this.syncNavigationService.getSyncNavigationData();
+    return data?.version === 2 && data.relatedNodesBorderColor == null;
+  }
+
+  /**
+   * Paints co-selected 1:N / N:1 sibling nodes (`id !== this.selectedNodeId`)
+   * with a single 1.5u `DIFF_TRANSFORMED_COLOR` border and soft tonal
+   * `DIFF_TRANSFORMED_BG_COLOR` fill, preserving NDP and custom op backgrounds.
+   */
+  private applyCoSelectedSyncNodeStyles(): void {
+    if (
+      this.coSelectedSyncNodeIds.size === 0 ||
+      !this.curModelGraph ||
+      !this.isV2DefaultCoSelectedSync()
+    ) {
+      return;
+    }
+    const siblingOpNodeIds: string[] = [];
+    const siblingGroupNodeIds: string[] = [];
+    for (const coNodeId of this.coSelectedSyncNodeIds) {
+      if (coNodeId === this.selectedNodeId || !this.isNodeRendered(coNodeId)) {
+        continue;
+      }
+      const coNode = this.curModelGraph.nodesById[coNodeId];
+      if (!coNode) {
+        continue;
+      }
+      if (isOpNode(coNode)) {
+        siblingOpNodeIds.push(coNodeId);
+      } else {
+        siblingGroupNodeIds.push(coNodeId);
+      }
+    }
+    const allSiblingIds = [...siblingOpNodeIds, ...siblingGroupNodeIds];
+    if (allSiblingIds.length === 0) {
+      return;
+    }
+    const coBorderColor = new THREE.Color(
+      this.visualizerThemeService.getColor(
+        ColorVariable.DIFF_TRANSFORMED_COLOR,
+      ),
+    );
+    const coBgColor = new THREE.Color(
+      this.visualizerThemeService.getColor(
+        ColorVariable.DIFF_TRANSFORMED_BG_COLOR,
+      ),
+    );
+    this.nodeBodies.updateBorderColor(allSiblingIds, coBorderColor);
+    for (const siblingId of allSiblingIds) {
+      this.nodeBodies.updateBorderWidth([siblingId], IO_HIGHLIGHT_BORDER_WIDTH);
+    }
+    if (siblingGroupNodeIds.length > 0) {
+      this.nodeBodies.updateBgColor(siblingGroupNodeIds, coBgColor);
+    }
+    const opNodeBgColorInConfig =
+      this.appService.theme() === 'light'
+        ? this.appService.config()?.opNodeBgColorLightMode
+        : this.appService.config()?.opNodeBgColorDarkMode;
+    if (siblingOpNodeIds.length > 0 && opNodeBgColorInConfig == null) {
+      this.nodeBodies.updateBgColor(
+        siblingOpNodeIds,
+        coBgColor,
+        new THREE.Color(
+          this.visualizerThemeService.getColor(
+            ColorVariable.SURFACE_CONTAINER_LOWEST_COLOR,
+          ),
+        ),
+      );
+    }
+  }
+
+  /**
+   * Returns true when selecting `nodeId` on `myPaneIndex` maps to 2+ rendered/
+   * valid nodes on at least one other pane (1-side of a 1:N mapping).
+   */
+  private isSourceNodeInMultiNodeSync(
+    myPaneIndex: number,
+    nodeId: string,
+  ): boolean {
+    const panes = this.appService.panes();
+    for (let otherIdx = 0; otherIdx < panes.length; otherIdx++) {
+      if (otherIdx === myPaneIndex) {
+        continue;
+      }
+      const otherGraph = panes[otherIdx]?.modelGraph;
+      if (!otherGraph) {
+        continue;
+      }
+      const mapped = this.syncNavigationService
+        .getMappedNodeIds(myPaneIndex, nodeId, otherIdx)
+        .filter((id) => otherGraph.nodesById[id] != null);
+      if (mapped.length > 1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true when single target `myNodeId` on `myPaneIndex` is the 1-side
+   * counterpart of an active N:1 sync initiated from `sourceNodeId` on
+   * `sourcePaneIndex` (handling both bidirectional and forward-only mappings).
+   */
+  private isTargetNodeInMultiNodeSync(
+    sourcePaneIndex: number,
+    sourceNodeId: string,
+    myPaneIndex: number,
+    myNodeId: string,
+  ): boolean {
+    const sourceGraph = this.appService.panes()[sourcePaneIndex]?.modelGraph;
+    if (!sourceGraph) {
+      return false;
+    }
+    const reverseMapped = this.syncNavigationService
+      .getMappedNodeIds(myPaneIndex, myNodeId, sourcePaneIndex)
+      .filter((id) => sourceGraph.nodesById[id] != null);
+    if (reverseMapped.length > 1) {
+      return true;
+    }
+    const sourceRelated = this.syncNavigationService
+      .getRelatedNodeIdsFromTheSameSide(
+        sourcePaneIndex,
+        sourceNodeId,
+        myPaneIndex,
+      )
+      .filter((id) => sourceGraph.nodesById[id] != null);
+    return sourceRelated.length > 1;
+  }
+
+  /** Repaints node styles and/or v2 diff markers after sync state changes. */
+  private flushClearedCoSelectedSyncState(
+    restyleNodes: boolean,
+    refreshMarkers: boolean,
+  ): void {
+    if (!this.curModelGraph) {
+      return;
+    }
+    if (restyleNodes) {
+      this.updateNodesStyles();
+    }
+    if (refreshMarkers) {
+      this.renderDiffHighlights();
+    }
+    if (
+      (restyleNodes || refreshMarkers) &&
+      this.webglRendererThreejsService.camera
+    ) {
+      this.webglRendererThreejsService.render();
+    }
+  }
+
+  /**
+   * Clears this pane's synced counterpart tensor highlights and, when it came
+   * from sync, the programmatically selected tensor.
+   */
+  private clearSyncedTensorState(): void {
+    const service = this.tensorDecorationService;
+    if (!service) {
+      return;
+    }
+    const synced = service.getSyncedHighlightTensors(this.paneId);
+    if (synced.size === 0) {
+      return;
+    }
+    const selected = service.getSelectedTensor(this.paneId);
+    service.setSyncedHighlightTensors(this.paneId, []);
+    const selectedFromSync =
+      selected != null &&
+      [...synced.values()].some(
+        (ref) =>
+          ref.graphId === selected.graphId &&
+          ref.nodeId === selected.nodeId &&
+          ref.outputId === selected.outputId,
+      );
+    if (selectedFromSync) {
+      service.setSelectedTensor(
+        null,
+        this.appService.getPaneIndexById(this.paneId),
+      );
+    }
   }
 }

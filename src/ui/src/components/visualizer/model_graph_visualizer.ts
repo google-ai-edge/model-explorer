@@ -23,6 +23,7 @@ import {MatIconModule} from '@angular/material/icon';
 import {LOCAL_STORAGE_SERVICE_INJECTION_TOKEN} from '../../common/local_storage_service_interface';
 import {AppService} from './app_service';
 import {BenchmarkRunner} from './benchmark_runner';
+import {DiffStateService} from './diff_state_service';
 import {LocalStorageService} from './local_storage_service';
 import {ModelGraphVisualizerBase} from './model_graph_visualizer_base';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
@@ -55,6 +56,7 @@ import {WorkerService} from './worker_service';
   },
   providers: [
     AppService,
+    DiffStateService,
     NodeDataProviderExtensionService,
     NodeStylerService,
     PaneRendererRegistry,

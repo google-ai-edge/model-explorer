@@ -16,6 +16,19 @@
  * ==============================================================================
  */
 
+$info_panel_content_inset: 30px;
+$info_panel_right_margin: 12px;
+$info_panel_horizontal_margins: $info_panel_content_inset +
+  $info_panel_right_margin;
+$info_panel_key_width: 100px;
+$info_panel_key_padding_right: 6px;
+// Browser UA stylesheet applies 1px padding on border-collapse table cells.
+// Mirror it in .diff-fields-table so every section shares the same key/value
+// vertical rails across resizes without shifting existing .metadata-table goldens.
+$info_panel_td_ua_padding: 1px;
+$info_panel_key_col_total: $info_panel_key_width +
+  $info_panel_key_padding_right + $info_panel_td_ua_padding;
+
 :host {
   position: relative;
   width: 370px;
@@ -153,7 +166,8 @@
 
     &.input,
     &.output,
-    &.identical-groups {
+    &.identical-groups,
+    &.differences {
       justify-content: space-between;
     }
 
@@ -192,12 +206,12 @@
   .metadata-table {
     border-spacing: 0;
     border-collapse: collapse;
-    margin: 0 12px;
+    margin: 0 $info_panel_right_margin;
     word-break: break-all;
     max-width: calc(100% - 28px);
 
     &.info-attrs {
-      margin-left: 30px;
+      margin-left: $info_panel_content_inset;
     }
 
     tr {
@@ -225,11 +239,11 @@
 
     td.key {
       color: var(--me-on-surface-low-color);
-      padding-right: 6px;
+      padding-right: $info_panel_key_padding_right;
       white-space: nowrap;
-      min-width: 100px;
-      width: 100px;
-      max-width: 100px;
+      min-width: $info_panel_key_width;
+      width: $info_panel_key_width;
+      max-width: $info_panel_key_width;
       overflow: hidden;
       text-overflow: ellipsis;
       position: relative;
@@ -354,6 +368,248 @@
     a:visited {
       /* stylelint-disable-next-line declaration-no-important -- override MDC */
       color: var(--me-link-color) !important;
+    }
+  }
+
+  .diff-details-container {
+    padding-bottom: 2px;
+
+    .metadata-table.info-attrs {
+      width: calc(100% - $info_panel_horizontal_margins);
+      max-width: calc(100% - $info_panel_horizontal_margins);
+    }
+  }
+
+  .diff-entry-title {
+    font-weight: 500;
+    margin: 2px $info_panel_right_margin 2px $info_panel_content_inset;
+    padding: 0 0 0 $info_panel_td_ua_padding;
+    line-height: 16px;
+    overflow-wrap: anywhere;
+    color: var(--me-on-surface-color);
+  }
+
+  .diff-counterparts-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .diff-counterpart-link {
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+
+    &:hover {
+      background-color: var(--me-surface-container-high-color);
+
+      .locator-icon-container {
+        opacity: 0.85;
+      }
+    }
+
+    .locator-icon-container {
+      flex-shrink: 0;
+    }
+  }
+
+  .diff-counterpart-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .diff-state-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+
+    .diff-swatch.state-modified {
+      width: 8px;
+      height: 8px;
+      border: 0;
+    }
+
+    .diff-state-label {
+      font-weight: 500;
+      color: var(--me-on-surface-color);
+      text-transform: capitalize;
+    }
+  }
+
+  .diff-details-container .diff-swatch {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 1px solid var(--me-outline-variant-color);
+    background-color: transparent;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 700;
+    line-height: 1;
+
+    &.state-added {
+      background-color: var(--me-diff-added-bg-color);
+      border-color: var(--me-diff-added-color);
+      color: var(--me-diff-added-ink-color);
+    }
+
+    &.state-deleted {
+      background-color: var(--me-diff-deleted-bg-color);
+      border-color: var(--me-diff-deleted-color);
+      color: var(--me-diff-deleted-ink-color);
+    }
+
+    &.state-modified {
+      border-color: transparent;
+      background-color: transparent;
+
+      .diff-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex: 0 0 auto;
+        aspect-ratio: 1;
+        background-color: var(--me-diff-modified-color);
+        box-sizing: border-box;
+      }
+    }
+
+    &.state-transformed {
+      background-color: var(--me-diff-transformed-bg-color);
+      border-color: var(--me-diff-transformed-color);
+      color: var(--me-diff-transformed-ink-color);
+    }
+  }
+
+  .diff-rollup-counts {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+
+    .diff-swatch.state-modified {
+      width: 10px;
+      height: 15px;
+    }
+
+    .diff-rollup-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      color: var(--me-on-surface-variant-color);
+
+      &.zero {
+        opacity: 0.48;
+      }
+    }
+  }
+
+  .diff-origin-value {
+    cursor: help;
+    text-decoration: underline dotted var(--me-outline-variant-color);
+    text-underline-offset: 2px;
+  }
+
+  .diff-fields-table-wrapper {
+    overflow-x: auto;
+    margin: 6px $info_panel_right_margin 0 $info_panel_content_inset;
+  }
+
+  .diff-fields-table {
+    width: 100%;
+    min-width: 260px;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+
+    th,
+    td {
+      box-sizing: border-box;
+      text-align: left;
+      padding: 3px 5px;
+      border-bottom: 1px solid var(--me-outline-hairline-variant-color);
+      vertical-align: top;
+      line-height: 14px;
+    }
+
+    thead th {
+      padding-top: 2px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--me-outline-hairline-color);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+      padding-bottom: 2px;
+    }
+
+    th:first-child,
+    td:first-child {
+      width: $info_panel_key_col_total;
+      padding-left: $info_panel_td_ua_padding;
+      padding-right: $info_panel_key_padding_right;
+    }
+
+    th:nth-child(2),
+    td:nth-child(2) {
+      width: auto;
+      padding-left: $info_panel_td_ua_padding;
+      padding-right: 8px;
+    }
+
+    th:nth-child(3),
+    td:nth-child(3) {
+      width: auto;
+      padding-left: 4px;
+      padding-right: 0;
+    }
+
+    th {
+      color: var(--me-on-surface-variant-color);
+      font-weight: 500;
+      white-space: nowrap;
+
+      &.current {
+        color: var(--me-on-surface-color);
+        font-weight: 600;
+      }
+
+      &.muted {
+        color: var(--me-on-surface-variant-color);
+        font-weight: 400;
+      }
+    }
+
+    td.diff-field-name {
+      color: var(--me-on-surface-low-color);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    td.diff-field-baseline,
+    td.diff-field-compared {
+      color: var(--me-on-surface-color);
+      white-space: normal;
+      overflow-wrap: anywhere;
+
+      &.muted {
+        color: var(--me-on-surface-variant-color);
+      }
+
+      expandable-info-text {
+        display: block;
+        width: 100%;
+        min-width: 0;
+      }
     }
   }
 }

@@ -112,6 +112,87 @@
     }
   }
 
+  .section-label:has(+ .diff-summary-chip) {
+    margin-bottom: 0;
+  }
+
+  .diff-summary-chip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0 0 6px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--me-outline-hairline-variant-color);
+    background-color: var(--me-surface-container-color);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+
+    .diff-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--me-on-surface-variant-color);
+
+      &.zero {
+        color: var(--me-on-surface-low-color);
+        opacity: 0.48;
+      }
+
+      .diff-swatch {
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        border: 1px solid transparent;
+        background-color: transparent;
+        box-sizing: border-box;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 8.5px;
+        font-weight: 700;
+        line-height: 1;
+
+        &.added {
+          background-color: var(--me-diff-added-bg-color);
+          border-color: var(--me-diff-added-color);
+          color: var(--me-diff-added-ink-color);
+        }
+
+        &.deleted {
+          background-color: var(--me-diff-deleted-bg-color);
+          border-color: var(--me-diff-deleted-color);
+          color: var(--me-diff-deleted-ink-color);
+        }
+
+        &.modified {
+          width: 10px;
+          height: 15px;
+          border-color: transparent;
+          background-color: transparent;
+
+          .diff-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--me-diff-modified-color);
+            box-sizing: border-box;
+          }
+        }
+
+        &.transformed {
+          background-color: var(--me-diff-transformed-bg-color);
+          border-color: var(--me-diff-transformed-color);
+          color: var(--me-diff-transformed-ink-color);
+        }
+      }
+    }
+  }
+
   .section {
     padding-left: 6px;
     padding-right: 16px;
@@ -137,8 +218,8 @@
       letter-spacing: normal;
       cursor: pointer;
       font-size: 12px;
-      font-family: 'Google Sans Text', 'Google Sans', Arial, Helvetica,
-        sans-serif;
+      font-family:
+        'Google Sans Text', 'Google Sans', Arial, Helvetica, sans-serif;
     }
   }
 

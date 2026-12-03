@@ -68,6 +68,14 @@ export class TensorDecorationService {
   >({});
 
   /**
+   * Native cross-pane synced counterpart tensor highlights keyed by pane ID.
+   * Layered non-destructively beneath host `TensorDecoration`s.
+   */
+  private readonly syncedHighlightTensorsByPaneId = signal<
+    Record<string, ReadonlyMap<string, TensorRef>>
+  >({});
+
+  /**
    * Panes where the user picked a ShowOnEdge item in the UI this session;
    * these panes are never auto-switched. A value restored from localStorage
    * does not count.
@@ -353,12 +361,36 @@ export class TensorDecorationService {
     this.selectionDismissed$.next(detail);
   }
 
+  /** Sets native cross-pane synced counterpart highlight tensors for `paneId`. */
+  setSyncedHighlightTensors(
+    paneId: string,
+    tensors: readonly TensorRef[],
+  ): void {
+    const map = new Map<string, TensorRef>();
+    for (const tensor of tensors) {
+      map.set(toTensorKey(tensor), {...tensor});
+    }
+    this.syncedHighlightTensorsByPaneId.update((prev) => ({
+      ...prev,
+      [paneId]: map,
+    }));
+  }
+
+  /** Returns native cross-pane synced counterpart highlight tensors for `paneId`. */
+  getSyncedHighlightTensors(paneId: string): ReadonlyMap<string, TensorRef> {
+    return (
+      this.syncedHighlightTensorsByPaneId()[paneId] ??
+      EMPTY_SYNCED_HIGHLIGHT_MAP
+    );
+  }
+
   /** Resets per-instance state when graph collections reload. */
   reset(): void {
     this.decorationsByPaneId.set({});
     this.pendingDecorationsByGraphId.set(new Map());
     this.pendingDecorationsByPaneIndex.set({});
     this.selectedTensorByPaneId.set({});
+    this.syncedHighlightTensorsByPaneId.set({});
     this.userExplicitShowOnEdgePaneIds.clear();
     this.openPickerPaneIds.clear();
   }
@@ -385,6 +417,7 @@ export class TensorDecorationService {
 }
 
 const EMPTY_DECORATION_MAP: ReadonlyMap<string, TensorDecoration> = new Map();
+const EMPTY_SYNCED_HIGHLIGHT_MAP: ReadonlyMap<string, TensorRef> = new Map();
 
 function hasDecorationForGraph(
   map: ReadonlyMap<string, TensorDecoration> | undefined,

@@ -105,6 +105,201 @@ limitations under the License.
     }
   }
 
+  <!-- Differences (Sync Navigation Mapping v2 & Diff States) -->
+  @if (curNodeDiffInfo; as diffInfo) {
+    <div class="section differences-section" #diffSectionEle
+        [class.collapsed]="isSectionCollapsed(SectionLabel.DIFFERENCES)">
+      <div class="header differences" [style.font-size.px]="fontSize - 1">
+        <div class="header-label-container">
+          <button mat-icon-button class="toggle"
+              (click)="handleToggleSection(SectionLabel.DIFFERENCES, diffSectionEle)">
+            <mat-icon>{{getSectionToggleIcon(SectionLabel.DIFFERENCES)}}</mat-icon>
+          </button>
+          {{SectionLabel.DIFFERENCES}}@if (diffInfo.fieldChanges.length > 0) { ({{diffInfo.fieldChanges.length}})}
+        </div>
+        @if (showDiffFieldsPaginator) {
+          <paginator #diffFieldsPaginator
+              [pageSize]="diffFieldsPageSize"
+              [itemsCount]="diffInfo.fieldChanges.length"
+              (change)="handleDiffFieldsPaginatorChanged($event)">
+          </paginator>
+        }
+      </div>
+      <div class="items-container diff-details-container">
+        @if (diffInfo.label) {
+          <div class="diff-entry-title">{{diffInfo.label}}</div>
+        }
+        <table class="metadata-table info-attrs" [style.font-size.px]="fontSize">
+          <tr>
+            <td class="key">state</td>
+            <td class="value">
+              <span class="diff-state-inline">
+                <span class="diff-swatch diff-pill"
+                    [class]="'diff-swatch diff-pill state-' + diffInfo.state"
+                    aria-hidden="true">
+                  @switch (diffInfo.state) {
+                    @case ('added') { A }
+                    @case ('deleted') { D }
+                    @case ('modified') { <span class="diff-dot"></span> }
+                    @case ('transformed') { T }
+                  }
+                </span>
+                <span class="diff-state-label">{{diffInfo.state}}</span>
+              </span>
+            </td>
+          </tr>
+          @if (diffInfo.origin) {
+            <tr>
+              <td class="key">matched by</td>
+              <td class="value">
+                <span class="diff-origin-value"
+                    [matTooltip]="getOriginTooltip(diffInfo.origin)">
+                  {{diffInfo.origin}}
+                </span>
+              </td>
+            </tr>
+          }
+          @if (diffInfo.counterpartNodeIds.length > 0) {
+            <tr>
+              <td class="key">counterparts</td>
+              <td class="value">
+                <div class="diff-counterparts-list">
+                  @for (counterpartId of diffInfo.counterpartNodeIds; track counterpartId) {
+                    <div class="node-id-attribute diff-counterpart-link"
+                        [title]="counterpartId"
+                        (click)="handleLocateCounterpart(counterpartId, diffInfo.counterpartPaneIndex, $event)">
+                      <span class="diff-counterpart-id">{{counterpartId}}</span>
+                      <div class="locator-icon-container"
+                          [matTooltip]="locatorTooltip"
+                          matTooltipClass="multiline-tooltip-left"
+                          matTooltipPosition="right">
+                        <mat-icon class="locator-icon"
+                            [style.font-size.px]="fontSize"
+                            [style.height.px]="fontSize"
+                            [style.width.px]="fontSize">
+                          my_location
+                        </mat-icon>
+                      </div>
+                    </div>
+                  }
+                </div>
+              </td>
+            </tr>
+          }
+        </table>
+        @if (diffInfo.fieldChanges.length > 0) {
+          <div class="diff-fields-table-wrapper">
+            <table class="diff-fields-table" [style.font-size.px]="fontSize - 1">
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th [class.current]="isBaselinePane"
+                      [class.muted]="!isBaselinePane">Baseline</th>
+                  <th [class.current]="!isBaselinePane"
+                      [class.muted]="isBaselinePane">Compared</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (change of diffFieldChangesForCurPage; track change.field) {
+                  <tr>
+                    <td class="diff-field-name">@for (token of splitDiffFieldTokens(change.field); track $index; let last = $last) {{{token}}@if (!last) {<wbr>}}</td>
+                    <td class="diff-field-baseline"
+                        [class.current]="isBaselinePane"
+                        [class.muted]="!isBaselinePane">
+                      @if (isExpandableDiffValue(change.baselineValue)) {
+                        <expandable-info-text
+                            [text]="change.baselineValue"
+                            [type]="change.field"
+                            [initialExpanded]="expandInfoPanelValuesByDefault">
+                        </expandable-info-text>
+                      } @else {
+                        @for (token of splitDiffValueTokens(change.baselineValue); track $index; let last = $last) {{{token}}@if (!last) {<wbr>}}
+                      }
+                    </td>
+                    <td class="diff-field-compared"
+                        [class.current]="!isBaselinePane"
+                        [class.muted]="isBaselinePane">
+                      @if (isExpandableDiffValue(change.comparedValue)) {
+                        <expandable-info-text
+                            [text]="change.comparedValue"
+                            [type]="change.field"
+                            [initialExpanded]="expandInfoPanelValuesByDefault">
+                        </expandable-info-text>
+                      } @else {
+                        @for (token of splitDiffValueTokens(change.comparedValue); track $index; let last = $last) {{{token}}@if (!last) {<wbr>}}
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+    </div>
+  }
+  @if (!curNodeDiffInfo && curGroupDiffRollup; as rollup) {
+    <div class="section differences-section group-diff-rollup-section" #diffSectionEle
+        [class.collapsed]="isSectionCollapsed(SectionLabel.DIFFERENCES)">
+      <div class="header" [style.font-size.px]="fontSize - 1">
+        <button mat-icon-button class="toggle"
+            (click)="handleToggleSection(SectionLabel.DIFFERENCES, diffSectionEle)">
+          <mat-icon>{{getSectionToggleIcon(SectionLabel.DIFFERENCES)}}</mat-icon>
+        </button>
+        {{SectionLabel.DIFFERENCES}}
+      </div>
+      <div class="items-container diff-details-container">
+        <table class="metadata-table info-attrs" [style.font-size.px]="fontSize">
+          <tr>
+            <td class="key">state</td>
+            <td class="value">
+              <span class="diff-state-inline">
+                <span class="diff-swatch diff-pill"
+                    [class]="'diff-swatch diff-pill state-' + rollup.dominantState"
+                    aria-hidden="true">
+                  @switch (rollup.dominantState) {
+                    @case ('added') { A }
+                    @case ('deleted') { D }
+                    @case ('modified') { <span class="diff-dot"></span> }
+                    @case ('transformed') { T }
+                  }
+                </span>
+                <span class="diff-state-label">{{rollup.dominantState}}</span>
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td class="key">changed ops</td>
+            <td class="value diff-rollup-ratio">
+              {{rollup.changedCount}} / {{rollup.totalDescendants}}
+            </td>
+          </tr>
+          <tr>
+            <td class="key">breakdown</td>
+            <td class="value">
+              <div class="diff-rollup-counts">
+                <span class="diff-rollup-count" [class.zero]="rollup.counts.added === 0">
+                  <span class="diff-swatch diff-pill state-added" aria-hidden="true">A</span>{{rollup.counts.added}}
+                </span>
+                <span class="diff-rollup-count" [class.zero]="rollup.counts.deleted === 0">
+                  <span class="diff-swatch diff-pill state-deleted" aria-hidden="true">D</span>{{rollup.counts.deleted}}
+                </span>
+                <span class="diff-rollup-count" [class.zero]="rollup.counts.modified === 0">
+                  <span class="diff-swatch diff-pill state-modified" aria-hidden="true">
+                    <span class="diff-dot"></span>
+                  </span>{{rollup.counts.modified}}
+                </span>
+                <span class="diff-rollup-count" [class.zero]="rollup.counts.transformed === 0">
+                  <span class="diff-swatch diff-pill state-transformed" aria-hidden="true">T</span>{{rollup.counts.transformed}}
+                </span>
+              </div>
+            </td>
+          </tr>
+        </table>
+      </div>
+    </div>
+  }
+
   <!-- Summary for node data provider extensions -->
   <div class="section" *ngIf="showNodeDataProviderSummary" #ndpSectionEle
        [class.collapsed]="isSectionCollapsed(SectionLabel.NODE_DATA_PROVIDERS)">

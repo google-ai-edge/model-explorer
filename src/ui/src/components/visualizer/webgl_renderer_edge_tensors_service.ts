@@ -21,6 +21,7 @@ import * as three from 'three';
 
 import {AppService} from './app_service';
 import {ModelEdge, OpNode} from './common/model_graph';
+import {SyncNavigationMode} from './common/sync_navigation';
 import {
   TensorDecoration,
   TensorEventDetail,
@@ -49,6 +50,7 @@ import {
   computeTerminalStubGeometry,
   placeEdgeBadge,
 } from './edge_tensor_layout';
+import {SyncNavigationService} from './sync_navigation_service';
 import {TensorDecorationService} from './tensor_decoration_service';
 import {TensorPickerRow} from './tensor_picker';
 import {ThreejsService} from './threejs_service';
@@ -67,6 +69,7 @@ import {LabelData, WebglTexts} from './webgl_texts';
 
 const THREE = three;
 
+const EMPTY_SYNCED_HIGHLIGHTS: ReadonlyMap<string, TensorRef> = new Map();
 const BADGE_Y_OFFSET = 93.5;
 const BADGE_GLYPH_Y_OFFSET = 93.6;
 const BADGE_TEXT_Y_OFFSET = 93.7;
@@ -125,6 +128,9 @@ export type BadgeClickResult =
 @Injectable()
 export class WebglRendererEdgeTensorsService {
   private readonly appService = inject(AppService);
+  private readonly syncNavigationService = inject(SyncNavigationService, {
+    optional: true,
+  });
   private readonly tensorDecorationService = inject(TensorDecorationService);
   private readonly threejsService = inject(ThreejsService);
   private readonly visualizerThemeService = inject(VisualizerThemeService);
@@ -154,6 +160,7 @@ export class WebglRendererEdgeTensorsService {
     {center: Point; width: number}
   >();
   private placementLayoutGraphId = '';
+  private lastDiffActiveForPlacement = false;
   private hoveredBadgeId = '';
   private lastEmittedHoveredTensorKey: string | null = null;
   private visible = true;
@@ -217,10 +224,15 @@ export class WebglRendererEdgeTensorsService {
     const paneIndex = this.appService.getPaneIndexById(
       this.webglRenderer.paneId,
     );
-    const decorationsByKey = this.tensorDecorationService.getDecorationsForPane(
-      this.webglRenderer.paneId,
+    const mappedTensorRefs =
+      this.syncNavigationService?.getMappedTensorRefsForPane(
+        paneIndex,
+        modelGraph.id,
+      ) ?? null;
+    const decorationsByKey = this.getEffectiveDecorations(
       paneIndex,
       modelGraph.id,
+      mappedTensorRefs,
     );
     const selectedTensor = this.tensorDecorationService.getSelectedTensor(
       this.webglRenderer.paneId,
@@ -239,14 +251,19 @@ export class WebglRendererEdgeTensorsService {
       suppressed.add(edge.id);
     }
 
+    const diffMarkersActive =
+      this.webglRenderer.webglRendererDiffMarkersService?.hasActiveMarkers() ??
+      false;
     const needPlacement =
       !restyleOnly ||
       this.placementLayoutGraphId !== modelGraph.id ||
-      this.cachedPlacementsByBadgeId.size === 0;
+      this.cachedPlacementsByBadgeId.size === 0 ||
+      diffMarkersActive !== this.lastDiffActiveForPlacement;
     let grid: SpatialOccupancyGrid | null = null;
     if (needPlacement) {
       this.cachedPlacementsByBadgeId.clear();
       this.placementLayoutGraphId = modelGraph.id;
+      this.lastDiffActiveForPlacement = diffMarkersActive;
     }
 
     const badgeBgRects: RoundedRectangleData[] = [];
@@ -297,7 +314,8 @@ export class WebglRendererEdgeTensorsService {
     const edgeDefaultColor = new THREE.Color(
       this.visualizerThemeService.getColor(ColorVariable.EDGE_COLOR),
     );
-    const defaultUnmappedGlyph: 'none' | 'hollow' = 'none';
+    const defaultUnmappedGlyph: 'none' | 'hollow' =
+      mappedTensorRefs != null && mappedTensorRefs.size > 0 ? 'hollow' : 'none';
 
     // Index outgoing rendered edge curves per source node so terminal stubs on
     // mixed fan-out ops avoid overlapping sibling outgoing edges.
@@ -441,6 +459,10 @@ export class WebglRendererEdgeTensorsService {
           width: placement.width,
           height: BADGE_HEIGHT,
         });
+      }
+      for (const rect of this.webglRenderer.webglRendererDiffMarkersService?.getOccupancyRects() ??
+        []) {
+        occupancy.insert(rect);
       }
       return occupancy;
     };
@@ -972,21 +994,93 @@ export class WebglRendererEdgeTensorsService {
     return members;
   }
 
+  private getEffectiveDecorations(
+    paneIndex: number,
+    graphId: string,
+    mappedTensorRefs: ReadonlyMap<string, TensorRef> | null,
+  ): ReadonlyMap<string, TensorDecoration> {
+    const hostDecorationsByKey =
+      this.tensorDecorationService.getDecorationsForPane(
+        this.webglRenderer.paneId,
+        paneIndex,
+        graphId,
+      );
+    // Synced counterpart highlights only apply while sync navigation is on.
+    const syncedHighlights =
+      this.syncNavigationService != null &&
+      this.syncNavigationService.mode() !== SyncNavigationMode.DISABLED
+        ? this.tensorDecorationService.getSyncedHighlightTensors(
+            this.webglRenderer.paneId,
+          )
+        : EMPTY_SYNCED_HIGHLIGHTS;
+    if (
+      syncedHighlights.size === 0 &&
+      (mappedTensorRefs === null || mappedTensorRefs.size === 0)
+    ) {
+      return hostDecorationsByKey;
+    }
+    const merged = new Map<string, TensorDecoration>(hostDecorationsByKey);
+    if (mappedTensorRefs) {
+      // Core default glyph for active Mapping v2 tensor mappings: mapped
+      // tensors default to 'filled' (unmapped default to 'hollow'); host
+      // `glyphVariant` always wins.
+      for (const [key, ref] of mappedTensorRefs) {
+        const existing = merged.get(key);
+        if (existing) {
+          if (existing.glyphVariant === undefined) {
+            merged.set(key, {
+              ...existing,
+              glyphVariant: 'filled',
+            });
+          }
+        } else {
+          merged.set(key, {
+            tensor: ref,
+            glyphVariant: 'filled',
+          });
+        }
+      }
+    }
+    for (const [key, ref] of syncedHighlights) {
+      const existing = merged.get(key);
+      if (existing) {
+        merged.set(key, {
+          ...existing,
+          outlineStyle: existing.outlineStyle ?? 'solid',
+          edgeHighlight: existing.edgeHighlight ?? true,
+        });
+      } else {
+        merged.set(key, {
+          tensor: ref,
+          outlineStyle: 'solid',
+          edgeHighlight: true,
+        });
+      }
+    }
+    return merged;
+  }
+
   private buildPickerRows(
     entry: RenderedTensorBadgeEntry,
     paneIndex: number,
   ): TensorPickerRow[] {
     const modelGraph = this.webglRenderer.curModelGraph;
-    const decorationsByKey = this.tensorDecorationService.getDecorationsForPane(
-      this.webglRenderer.paneId,
+    const mappedTensorRefs =
+      this.syncNavigationService?.getMappedTensorRefsForPane(
+        paneIndex,
+        modelGraph.id,
+      ) ?? null;
+    const decorationsByKey = this.getEffectiveDecorations(
       paneIndex,
       modelGraph.id,
+      mappedTensorRefs,
     );
     const selectedTensor = this.tensorDecorationService.getSelectedTensor(
       this.webglRenderer.paneId,
     );
     const selectedKey = selectedTensor ? toTensorKey(selectedTensor) : null;
-    const defaultUnmappedGlyph: 'none' | 'hollow' = 'none';
+    const defaultUnmappedGlyph: 'none' | 'hollow' =
+      mappedTensorRefs != null && mappedTensorRefs.size > 0 ? 'hollow' : 'none';
 
     const defaultTextHex = this.visualizerThemeService
       .getColor(ColorVariable.ON_SURFACE_COLOR)

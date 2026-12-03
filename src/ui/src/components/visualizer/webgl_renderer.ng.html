@@ -118,6 +118,17 @@ limitations under the License.
       [matTooltipPosition]="tensorBadgeTooltipPosition">
   </div>
 
+  <!-- Diff corner marker hover tooltip anchor (non-blocking) -->
+  <div class="diff-marker-tooltip" #diffMarkerMatTooltip="matTooltip"
+      [style.top.px]="diffMarkerTop"
+      [style.left.px]="diffMarkerLeft"
+      [style.width.px]="diffMarkerWidth"
+      [style.height.px]="diffMarkerHeight"
+      [matTooltip]="diffMarkerTooltip"
+      [matTooltipDisabled]="diffMarkerTooltip === ''"
+      matTooltipPosition="above">
+  </div>
+
   <!-- Subgraph indicator -->
   <div class="subgraph-indicator" #subgraphIndicator
       [style.top.px]="subgraphIndicatorTop"

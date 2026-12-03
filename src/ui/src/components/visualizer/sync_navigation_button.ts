@@ -43,6 +43,7 @@ import {
   SYNC_NAVIGATION_MODE_LABELS,
   SyncNavigationMode,
 } from './common/sync_navigation';
+import {DiffCounts, DiffStateService} from './diff_state_service';
 import {SyncNavigationService} from './sync_navigation_service';
 
 const LOCAL_STORAGE_KEY_MATCH_NODE_ID_HIGHLIGHT_DIFFS =
@@ -74,6 +75,9 @@ export class SyncNavigationButton {
   private readonly localStorageService = inject(
     LOCAL_STORAGE_SERVICE_INJECTION_TOKEN,
   );
+  private readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
   private readonly syncNavigationService = inject(SyncNavigationService);
   private readonly snackBar = inject(MatSnackBar);
 
@@ -82,6 +86,21 @@ export class SyncNavigationButton {
   readonly syncMode = this.syncNavigationService.mode;
   readonly syncEnabled = computed(() => {
     return this.syncMode() !== SyncNavigationMode.DISABLED;
+  });
+  readonly diffCounts = computed<DiffCounts | null>(() => {
+    this.syncNavigationService.mode();
+    this.syncNavigationService.mappingRevision();
+    this.syncNavigationService.matchNodeIdHighlightDiffs();
+    this.appService.panes();
+    this.appService.selectedPaneId();
+    return this.diffStateService?.getActiveDiffCounts() ?? null;
+  });
+  readonly diffSummaryLabel = computed<string>(() => {
+    const counts = this.diffCounts();
+    if (!counts) {
+      return '';
+    }
+    return `${counts.added} added · ${counts.deleted} deleted · ${counts.modified} modified · ${counts.transformed} transformed`;
   });
   readonly syncIcon = computed(() =>
     this.syncMode() === SyncNavigationMode.DISABLED &&

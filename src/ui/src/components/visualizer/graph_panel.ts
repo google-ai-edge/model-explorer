@@ -31,16 +31,19 @@ import {
   SimpleChanges,
   ViewChildren,
   effect,
+  inject,
 } from '@angular/core';
 
 import {AppService} from './app_service';
 import {type ModelGraph} from './common/model_graph';
 import {PopupPanelData, RendererOwner} from './common/types';
+import {DiffStateService} from './diff_state_service';
 import {LegendsPanel} from './legends_panel';
 import {PopupPanel} from './popup_panel';
 import {RendererWrapper} from './renderer_wrapper';
 import {SelectionPanel} from './selection_panel';
 import {SubgraphSelectionService} from './subgraph_selection_service';
+import {SyncNavigationService} from './sync_navigation_service';
 
 /** A wrapper panel around the graph renderer. */
 @Component({
@@ -80,12 +83,27 @@ export class GraphPanel implements OnInit, OnChanges, AfterViewInit, OnDestroy {
 
   private resizeObserver?: ResizeObserver;
 
+  private readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
+  private readonly syncNavigationService = inject(SyncNavigationService, {
+    optional: true,
+  });
+
   constructor(
     private readonly root: ElementRef<HTMLElement>,
     private readonly appService: AppService,
     private readonly changeDetectorRef: ChangeDetectorRef,
     private readonly subgraphSelectionService: SubgraphSelectionService,
   ) {
+    effect(() => {
+      this.appService.panes();
+      this.syncNavigationService?.mode();
+      this.syncNavigationService?.mappingRevision();
+      this.syncNavigationService?.matchNodeIdHighlightDiffs();
+      this.diffStateService?.isActive();
+      this.changeDetectorRef.markForCheck();
+    });
     // Move selected panel to the top.
     effect(() => {
       const selectedRenderer = this.appService.curSelectedRenderer();
@@ -161,7 +179,14 @@ export class GraphPanel implements OnInit, OnChanges, AfterViewInit, OnDestroy {
   }
 
   get showLegends(): boolean {
-    return !this.appService.config()?.hideLegends;
+    if (this.appService.config()?.hideLegends) {
+      return false;
+    }
+    const panes = this.appService.panes();
+    if (panes.length >= 2 && this.diffStateService?.isActive() === true) {
+      return this.paneId === panes[0]?.id;
+    }
+    return true;
   }
 
   private handleResize() {

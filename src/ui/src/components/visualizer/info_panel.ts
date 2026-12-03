@@ -29,6 +29,7 @@ import {
   inject,
   Input,
   QueryList,
+  ViewChild,
   ViewChildren,
 } from '@angular/core';
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
@@ -70,6 +71,12 @@ import {
   splitNamespace,
   unEscapeString,
 } from './common/utils';
+import {
+  CollapsedGroupDiffRollup,
+  DiffFieldChange,
+  DiffStateService,
+  NodeDiffInfo,
+} from './diff_state_service';
 import {ExpandableInfoText} from './expandable_info_text';
 import {HoverableLabel} from './hoverable_label';
 import {InfoPanelService} from './info_panel_service';
@@ -77,7 +84,9 @@ import {genIoTreeData, IoTree, TreeNode} from './io_tree';
 import {NodeDataProviderExtensionService} from './node_data_provider_extension_service';
 import {NodeDataProviderSummaryPanel} from './node_data_provider_summary_panel';
 import {Paginator} from './paginator';
+import {PaneRendererRegistry} from './pane_renderer_registry';
 import {SplitPaneService} from './split_pane_service';
+import {SyncNavigationService} from './sync_navigation_service';
 import {
   ColorVariable,
   VisualizerThemeService,
@@ -92,6 +101,7 @@ interface InfoSection {
 enum SectionLabel {
   GRAPH_INFO = 'Graph info',
   NODE_INFO = 'Node info',
+  DIFFERENCES = 'Differences',
   LAYER_INFO = 'Layer info',
   LAYER_ATTRS = 'Layer attributes',
   ATTRIBUTES = 'Attributes',
@@ -141,6 +151,11 @@ interface InputItem {
 const MIN_WIDTH = 64;
 const SIDE_PANEL_WIDTH_ANIMATION_DURATION = 150;
 const DEFAULT_WIDTH = 370;
+/**
+ * Diff field values longer than this (or containing newlines) delegate to
+ * `<expandable-info-text>` so extreme payloads stay compact and toggleable.
+ */
+const DIFF_VALUE_EXPANDABLE_THRESHOLD = 64;
 
 /** The info panel component that shows info for selected element. */
 @Component({
@@ -169,6 +184,7 @@ export class InfoPanel {
   @Input({required: true}) paneId!: string;
   @ViewChildren('inputValueContent')
   inputValueContents = new QueryList<ElementRef<HTMLElement>>();
+  @ViewChild('diffFieldsPaginator') diffFieldsPaginator?: Paginator;
 
   readonly NodeAttributeValueType = NodeAttributeValueType;
   readonly splitNamespace = splitNamespace;
@@ -189,6 +205,9 @@ export class InfoPanel {
   @HostBinding('style.min-width.px') minWidth = DEFAULT_WIDTH;
 
   sections: InfoSection[] = [];
+  curNodeDiffInfo: NodeDiffInfo | null = null;
+  diffFieldChangesForCurPage: readonly DiffFieldChange[] = [];
+  curGroupDiffRollup: CollapsedGroupDiffRollup | null = null;
   inputItems: InputItem[] = [];
   inputItemsForCurPage: InputItem[] = [];
   outputItems: OutputItem[] = [];
@@ -208,6 +227,7 @@ export class InfoPanel {
   hide = false;
 
   readonly ioPageSize: number;
+  readonly diffFieldsPageSize: number;
   readonly SectionLabel = SectionLabel;
   readonly outputMetadataConnectedTo = 'connects to';
   readonly inputMetadataValuesKey = 'values';
@@ -244,8 +264,18 @@ export class InfoPanel {
   private curSearchAttrMatches: SearchMatchAttr[] = [];
   private curSearchInputMatches: SearchMatchInputMetadata[] = [];
   private curSearchOutputMatches: SearchMatchOutputMetadata[] = [];
+  private curDiffFieldsPageIndex = 0;
   private savedWidth = 0;
 
+  private readonly diffStateService = inject(DiffStateService, {
+    optional: true,
+  });
+  private readonly paneRendererRegistry = inject(PaneRendererRegistry, {
+    optional: true,
+  });
+  private readonly syncNavigationService = inject(SyncNavigationService, {
+    optional: true,
+  });
   private readonly visualizerThemeService = inject(VisualizerThemeService);
 
   constructor(
@@ -257,6 +287,7 @@ export class InfoPanel {
     private readonly splitPaneService: SplitPaneService,
   ) {
     this.ioPageSize = this.appService.testMode ? 5 : 25;
+    this.diffFieldsPageSize = this.appService.testMode ? 5 : 15;
 
     // Handle selected node changes.
     effect(() => {
@@ -264,10 +295,29 @@ export class InfoPanel {
       if (!pane || !pane.modelGraph) {
         return;
       }
+      const prevSelectedNode = this.curSelectedNode;
       this.curModelGraph = pane.modelGraph;
       this.curRendererId = pane.selectedNodeInfo?.rendererId || '';
       const selectedNodeId = pane.selectedNodeInfo?.nodeId || '';
       if (this.curSelectedNodeId === selectedNodeId) {
+        const liveNode =
+          selectedNodeId !== ''
+            ? this.curModelGraph?.nodesById[selectedNodeId]
+            : undefined;
+        if (liveNode && liveNode !== prevSelectedNode) {
+          this.curSelectedNode = liveNode;
+          const prevExpanded =
+            prevSelectedNode && isGroupNode(prevSelectedNode)
+              ? prevSelectedNode.expanded
+              : undefined;
+          const nextExpanded = isGroupNode(liveNode)
+            ? liveNode.expanded
+            : undefined;
+          if (prevExpanded !== nextExpanded) {
+            this.genInfoData();
+            this.changeDetectorRef.markForCheck();
+          }
+        }
         return;
       }
       this.handleNodeSelected(selectedNodeId);
@@ -304,6 +354,17 @@ export class InfoPanel {
     effect(() => {
       this.appService.theme();
       this.genInfoData();
+      this.changeDetectorRef.markForCheck();
+    });
+
+    // Re-compute Differences section when sync mode, mapping revision, or panes change.
+    effect(() => {
+      this.syncNavigationService?.mode();
+      this.syncNavigationService?.mappingRevision();
+      this.syncNavigationService?.matchNodeIdHighlightDiffs();
+      this.appService.panes();
+      this.appService.selectedPaneId();
+      this.updateCurNodeDiffInfo();
       this.changeDetectorRef.markForCheck();
     });
 
@@ -445,6 +506,12 @@ export class InfoPanel {
     );
   }
 
+  handleDiffFieldsPaginatorChanged(curPageIndex: number) {
+    this.curDiffFieldsPageIndex = curPageIndex;
+    this.updateDiffFieldChangesForCurPage();
+    this.changeDetectorRef.markForCheck();
+  }
+
   toggleHideInfoPanel() {
     this.hide = !this.hide;
     let targetWidth = 0;
@@ -482,6 +549,10 @@ export class InfoPanel {
     setTimeout(() => {
       if (this.infoPanelService.collapsedSectionNames.has(sectionName)) {
         this.infoPanelService.collapsedSectionNames.delete(sectionName);
+        if (sectionName === SectionLabel.DIFFERENCES) {
+          this.curDiffFieldsPageIndex = 0;
+          this.updateDiffFieldChangesForCurPage();
+        }
       } else {
         this.infoPanelService.collapsedSectionNames.add(sectionName);
       }
@@ -512,6 +583,30 @@ export class InfoPanel {
     this.appService.curToLocateNodeInfo.set({
       nodeId,
       rendererId: this.curRendererId,
+      isGroupNode: false,
+      select: event.altKey,
+    });
+  }
+
+  handleLocateCounterpart(
+    nodeId: string,
+    counterpartPaneIndex: number,
+    event: MouseEvent,
+  ) {
+    const pane = this.appService.panes()[counterpartPaneIndex];
+    if (!pane) {
+      return;
+    }
+    const rendererId =
+      this.paneRendererRegistry?.get(pane.id)?.rendererId ??
+      pane.selectedNodeInfo?.rendererId ??
+      '';
+    if (rendererId === '') {
+      return;
+    }
+    this.appService.curToLocateNodeInfo.set({
+      nodeId,
+      rendererId,
       isGroupNode: false,
       select: event.altKey,
     });
@@ -699,6 +794,14 @@ export class InfoPanel {
     );
   }
 
+  get showDiffFieldsPaginator(): boolean {
+    return (
+      (this.curNodeDiffInfo?.fieldChanges.length ?? 0) >
+        this.diffFieldsPageSize &&
+      !this.isSectionCollapsed(SectionLabel.DIFFERENCES)
+    );
+  }
+
   get hideToggleTooltip(): string {
     return this.hide ? 'Show info panel' : 'Hide info panel';
   }
@@ -742,6 +845,11 @@ export class InfoPanel {
 
   private genInfoData() {
     this.sections = [];
+    this.curNodeDiffInfo = null;
+    this.diffFieldChangesForCurPage = [];
+    this.curDiffFieldsPageIndex = 0;
+    this.diffFieldsPaginator?.reset();
+    this.curGroupDiffRollup = null;
     this.inputItems = [];
     this.outputItems = [];
     this.groupInputItems = [];
@@ -754,14 +862,133 @@ export class InfoPanel {
     } else if (this.curSelectedNode) {
       if (isOpNode(this.curSelectedNode)) {
         this.genInfoDataForSelectedOpNode();
+        this.updateCurNodeDiffInfo();
         this.genInputsOutputsData();
       } else if (isGroupNode(this.curSelectedNode)) {
         this.genInfoDataForSelectedGroupNode();
+        this.updateCurNodeDiffInfo();
         if (this.appService.config()?.highlightLayerNodeInputsOutputs) {
           this.genGroupInputsOutputsData();
         }
       }
     }
+  }
+
+  private updateCurNodeDiffInfo() {
+    const prevNodeId = this.curNodeDiffInfo?.nodeId;
+    const prevFieldChanges = this.curNodeDiffInfo?.fieldChanges;
+    this.curNodeDiffInfo = null;
+    this.diffFieldChangesForCurPage = [];
+    this.curGroupDiffRollup = null;
+    if (
+      !this.curSelectedNode ||
+      !this.diffStateService ||
+      !this.diffStateService.isActive()
+    ) {
+      this.curDiffFieldsPageIndex = 0;
+      this.diffFieldsPaginator?.reset();
+      return;
+    }
+    const liveGraph =
+      this.appService.getPaneById(this.paneId)?.modelGraph ??
+      this.curModelGraph;
+    const selectedNode =
+      liveGraph?.nodesById[this.curSelectedNode.id] ?? this.curSelectedNode;
+    if (selectedNode !== this.curSelectedNode) {
+      this.curSelectedNode = selectedNode;
+    }
+    if (isOpNode(selectedNode)) {
+      const info = this.diffStateService.getNodeDiffInfo(
+        this.paneId,
+        selectedNode.id,
+      );
+      if (
+        info &&
+        (info.state !== 'unchanged' ||
+          info.label != null ||
+          info.origin != null ||
+          info.fieldChanges.length > 0)
+      ) {
+        this.curNodeDiffInfo = info;
+        if (
+          prevNodeId !== info.nodeId ||
+          prevFieldChanges !== info.fieldChanges
+        ) {
+          this.curDiffFieldsPageIndex = 0;
+          this.diffFieldsPaginator?.reset();
+        }
+        this.updateDiffFieldChangesForCurPage();
+        return;
+      }
+    } else if (isGroupNode(selectedNode) && !selectedNode.expanded) {
+      this.curGroupDiffRollup =
+        this.diffStateService.getCollapsedGroupDiffRollupByPaneId(
+          this.paneId,
+          selectedNode,
+        );
+    }
+    this.curDiffFieldsPageIndex = 0;
+    this.diffFieldsPaginator?.reset();
+  }
+
+  private updateDiffFieldChangesForCurPage() {
+    const changes = this.curNodeDiffInfo?.fieldChanges ?? [];
+    if (changes.length <= this.diffFieldsPageSize) {
+      this.curDiffFieldsPageIndex = 0;
+      this.diffFieldChangesForCurPage = changes;
+      return;
+    }
+    const maxPageIndex =
+      Math.ceil(changes.length / this.diffFieldsPageSize) - 1;
+    this.curDiffFieldsPageIndex = Math.min(
+      this.curDiffFieldsPageIndex,
+      maxPageIndex,
+    );
+    const start = this.curDiffFieldsPageIndex * this.diffFieldsPageSize;
+    this.diffFieldChangesForCurPage = changes.slice(
+      start,
+      start + this.diffFieldsPageSize,
+    );
+  }
+
+  isExpandableDiffValue(value: string): boolean {
+    return (
+      value.includes('\n') || value.length > DIFF_VALUE_EXPANDABLE_THRESHOLD
+    );
+  }
+
+  get isBaselinePane(): boolean {
+    const paneIndex = this.appService.getPaneIndexById(this.paneId);
+    if (paneIndex < 0) {
+      return false;
+    }
+    const baselineIndex =
+      this.diffStateService?.getDiffResultForPane(paneIndex)
+        ?.baselinePaneIndex ?? 0;
+    return paneIndex === baselineIndex;
+  }
+
+  getOriginTooltip(origin: string): string {
+    switch (origin) {
+      case 'converter':
+        return 'Matched using converter-emitted graph mapping';
+      case 'heuristic':
+        return 'Matched automatically by heuristic similarity';
+      case 'manual':
+        return 'Matched manually by user-provided mapping';
+      case 'node_id':
+        return 'Matched by identical node ID';
+      default:
+        return `Matched via ${origin}`;
+    }
+  }
+
+  splitDiffValueTokens(value: string): string[] {
+    return splitDiffValueTokens(value);
+  }
+
+  splitDiffFieldTokens(field: string): string[] {
+    return splitDiffFieldTokens(field);
   }
 
   private genInfoDataForGraph() {
@@ -1359,4 +1586,47 @@ export class InfoPanel {
       }
     }
   }
+}
+
+/**
+ * Splits a diff table cell value immediately after `,` or `[` so wrapped
+ * tensor shapes break cleanly between dimensions instead of mid-number.
+ */
+export function splitDiffValueTokens(value: string): string[] {
+  if (!value) {
+    return [];
+  }
+  const tokens: string[] = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if ((ch === ',' || ch === '[') && i + 1 < value.length) {
+      tokens.push(value.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  if (start < value.length) {
+    tokens.push(value.slice(start));
+  }
+  return tokens;
+}
+
+/** Splits a diff attribute key after `_`, `.`, or `/` for clean line wraps. */
+export function splitDiffFieldTokens(field: string): string[] {
+  if (!field) {
+    return [];
+  }
+  const tokens: string[] = [];
+  let start = 0;
+  for (let i = 0; i < field.length; i++) {
+    const ch = field[i];
+    if ((ch === '_' || ch === '.' || ch === '/') && i + 1 < field.length) {
+      tokens.push(field.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  if (start < field.length) {
+    tokens.push(field.slice(start));
+  }
+  return tokens;
 }

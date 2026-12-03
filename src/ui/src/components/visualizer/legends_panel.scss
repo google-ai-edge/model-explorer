@@ -21,6 +21,8 @@ $block_height: 14px;
 
 .container {
   height: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
   background-color: var(--me-surface-color);
   padding: 8px;
   line-height: normal;
@@ -28,6 +30,21 @@ $block_height: 14px;
 
   &.hide {
     display: none;
+  }
+
+  &.diff-collapsed {
+    padding: 6px 8px;
+  }
+
+  // Align the key column with the diff / mapped-tensor legend rows only while
+  // those rows are shown, so the default legend layout stays unchanged.
+  &.extended-legends table {
+    width: 100%;
+
+    td:first-child {
+      width: #{$block_width + 4px};
+      box-sizing: border-box;
+    }
   }
 
   table {
@@ -94,6 +111,29 @@ $block_height: 14px;
       border: 2px solid var(--me-outgoing-edge-color);
     }
 
+    .mapped-tensor-legend-first td {
+      padding-top: 4px;
+    }
+
+    .tensor-glyph-key {
+      width: 7px;
+      height: 7px;
+      border-radius: 1.5px;
+      box-sizing: border-box;
+      margin-left: calc(($block_width - 7px) / 2);
+      margin-right: calc(($block_width - 7px) / 2 + 4px);
+
+      &.mapped {
+        background-color: var(--me-primary-color);
+        border: 1px solid var(--me-primary-color);
+      }
+
+      &.unmapped {
+        background-color: var(--me-surface-color);
+        border: 1px solid var(--me-outline-color);
+      }
+    }
+
     .custom-key {
       width: $block_height;
       height: $block_height;
@@ -110,6 +150,140 @@ $block_height: 14px;
       height: 1px;
       border-top: 1px solid var(--me-outline-variant-color);
       margin: 8px 0 4px;
+    }
+  }
+
+  .diff-legend-section .divider {
+    height: 1px;
+    border-top: 1px solid var(--me-outline-hairline-color);
+    margin: 7px 0 5px;
+  }
+
+  .diff-legend-section {
+    font-size: 11px;
+  }
+
+  .legend-section-caption {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+    color: var(--me-on-surface-variant-color);
+  }
+
+  .diff-legend-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+
+  .diff-legend-toggle {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--me-on-surface-variant-color);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+
+    &:hover {
+      background-color: var(--me-surface-container-high-color);
+      color: var(--me-on-surface-color);
+    }
+
+    mat-icon {
+      font-size: 14px;
+      width: 14px;
+      height: 14px;
+      line-height: 14px;
+    }
+  }
+
+  .diff-legend-grid {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    gap: 4px 10px;
+    align-items: center;
+  }
+
+  .diff-legend-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 16px;
+
+    .label {
+      line-height: 15px;
+    }
+  }
+
+  .diff-legend-collapsed-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+
+    .diff-legend-pills-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .diff-pill.diff-modified-key {
+      width: 10px;
+      height: 15px;
+    }
+  }
+
+  .diff-pill {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 1px solid transparent;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 700;
+    line-height: 1;
+
+    &.diff-added-key {
+      background-color: var(--me-diff-added-bg-color);
+      border-color: var(--me-diff-added-color);
+      color: var(--me-diff-added-ink-color);
+    }
+
+    &.diff-deleted-key {
+      background-color: var(--me-diff-deleted-bg-color);
+      border-color: var(--me-diff-deleted-color);
+      color: var(--me-diff-deleted-ink-color);
+    }
+
+    &.diff-modified-key {
+      border-color: transparent;
+      background-color: transparent;
+
+      .diff-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background-color: var(--me-diff-modified-color);
+        box-sizing: border-box;
+      }
+    }
+
+    &.diff-transformed-key {
+      background-color: var(--me-diff-transformed-bg-color);
+      border-color: var(--me-diff-transformed-color);
+      color: var(--me-diff-transformed-ink-color);
     }
   }
 }

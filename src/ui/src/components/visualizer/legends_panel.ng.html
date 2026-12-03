@@ -16,8 +16,13 @@ limitations under the License.
 ==============================================================================
 -->
 
-<div class="container" [class.hide]="!showPanel()">
-  <table>
+<div class="container"
+    [class.hide]="!showPanel()"
+    [class.extended-legends]="showDiffLegends() || showMappedTensorLegends()"
+    [class.diff-collapsed]="showDiffLegends() && diffLegendCollapsed()">
+  <div class="legend-main-body"
+      [hidden]="showDiffLegends() && diffLegendCollapsed()">
+    <table>
     <!-- Basics -->
     @if (!hideOp) {
       <tr #item>
@@ -73,6 +78,16 @@ limitations under the License.
         </tr>
       }
     </ng-container>
+    @if (showMappedTensorLegends()) {
+      <tr #item class="mapped-tensor-legend-row mapped-tensor-legend-first">
+        <td><div class="key tensor-glyph-key mapped"></div></td>
+        <td><div class="label">Mapped tensor</div></td>
+      </tr>
+      <tr #item class="mapped-tensor-legend-row">
+        <td><div class="key tensor-glyph-key unmapped"></div></td>
+        <td><div class="label">Unmapped tensor</div></td>
+      </tr>
+    }
     <!-- Custom legend items -->
     @for (item of customLegendItems; track item) {
       <tr>
@@ -106,5 +121,83 @@ limitations under the License.
         <td><div class="label shortcut">Drag or scroll</div></td>
       </tr>
     }
-  </table>
+    </table>
+  </div>
+  <!-- Diff highlight legends outside table so Column 1 width stays untouched -->
+  @if (showDiffLegends()) {
+    <div class="diff-legend-section">
+      @if (!diffLegendCollapsed()) {
+        <div class="divider"></div>
+        <div class="diff-legend-header">
+          <div class="legend-section-caption">vs baseline</div>
+          <button type="button"
+              class="diff-legend-toggle"
+              aria-label="Collapse legend"
+              [attr.aria-expanded]="true"
+              matTooltip="Collapse legend"
+              (click)="toggleDiffLegendCollapsed()">
+            <mat-icon>expand_more</mat-icon>
+          </button>
+        </div>
+        <div class="diff-legend-grid">
+          <div class="diff-legend-row" matTooltip="Added vs baseline">
+            <span class="diff-pill diff-added-key"
+                [style.border-color]="diffAddedBorderColor"
+                aria-hidden="true">A</span>
+            <span class="label">Added</span>
+          </div>
+          <div class="diff-legend-row" matTooltip="Deleted from baseline">
+            <span class="diff-pill diff-deleted-key"
+                [style.border-color]="diffDeletedBorderColor"
+                aria-hidden="true">D</span>
+            <span class="label">Deleted</span>
+          </div>
+          <div class="diff-legend-row" matTooltip="Modified vs baseline">
+            <span class="diff-pill diff-modified-key" aria-hidden="true">
+              <span class="diff-dot"></span>
+            </span>
+            <span class="label">Modified</span>
+          </div>
+          <div class="diff-legend-row" matTooltip="Transformed vs baseline">
+            <span class="diff-pill diff-transformed-key" aria-hidden="true">T</span>
+            <span class="label">Transformed</span>
+          </div>
+        </div>
+      } @else {
+        <div class="diff-legend-collapsed-strip">
+          <span class="legend-section-caption">Legend</span>
+          <div class="diff-legend-pills-strip" role="list" aria-label="Diff legend">
+            <span class="diff-pill diff-added-key"
+                role="listitem"
+                matTooltip="Added vs baseline"
+                aria-label="Added"
+                [style.border-color]="diffAddedBorderColor">A</span>
+            <span class="diff-pill diff-deleted-key"
+                role="listitem"
+                matTooltip="Deleted from baseline"
+                aria-label="Deleted"
+                [style.border-color]="diffDeletedBorderColor">D</span>
+            <span class="diff-pill diff-modified-key"
+                role="listitem"
+                matTooltip="Modified vs baseline"
+                aria-label="Modified">
+              <span class="diff-dot"></span>
+            </span>
+            <span class="diff-pill diff-transformed-key"
+                role="listitem"
+                matTooltip="Transformed vs baseline"
+                aria-label="Transformed">T</span>
+          </div>
+          <button type="button"
+              class="diff-legend-toggle"
+              aria-label="Expand legend"
+              [attr.aria-expanded]="false"
+              matTooltip="Expand legend"
+              (click)="toggleDiffLegendCollapsed()">
+            <mat-icon>expand_less</mat-icon>
+          </button>
+        </div>
+      }
+    </div>
+  }
 </div>

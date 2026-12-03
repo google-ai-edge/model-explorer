@@ -25,6 +25,7 @@ import {AppService} from './app_service';
 export enum ColorVariable {
   PRIMARY_COLOR = '--me-primary-color',
   PRIMARY_INVERSE_COLOR = '--me-primary-inverse-color',
+  ON_PRIMARY_COLOR = '--me-on-primary-color',
   SURFACE_CONTAINER_HIGHEST_COLOR = '--me-surface-container-highest-color',
   SURFACE_CONTAINER_HIGH_COLOR = '--me-surface-container-high-color',
   SURFACE_CONTAINER_COLOR = '--me-surface-container-color',
@@ -71,7 +72,53 @@ export enum ColorVariable {
   ARTIFICIAL_GROUPS_BORDER_COLOR = '--me-artificial-groups-border-color',
   SEARCH_RESULTS_HIGHLIGHT_COLOR = '--me-search-results-highlight-color',
   ACTIVE_PANEL_BAR_BG_COLOR = '--me-active-panel-bar-bg-color',
+  DIFF_ADDED_COLOR = '--me-diff-added-color',
+  DIFF_ADDED_BG_COLOR = '--me-diff-added-bg-color',
+  DIFF_ADDED_INK_COLOR = '--me-diff-added-ink-color',
+  DIFF_DELETED_COLOR = '--me-diff-deleted-color',
+  DIFF_DELETED_BG_COLOR = '--me-diff-deleted-bg-color',
+  DIFF_DELETED_INK_COLOR = '--me-diff-deleted-ink-color',
+  DIFF_MODIFIED_COLOR = '--me-diff-modified-color',
+  DIFF_MODIFIED_BG_COLOR = '--me-diff-modified-bg-color',
+  DIFF_MODIFIED_INK_COLOR = '--me-diff-modified-ink-color',
+  DIFF_TRANSFORMED_COLOR = '--me-diff-transformed-color',
+  DIFF_TRANSFORMED_BG_COLOR = '--me-diff-transformed-bg-color',
+  DIFF_TRANSFORMED_INK_COLOR = '--me-diff-transformed-ink-color',
 }
+
+/** Fallback light-mode hex values when CSS custom properties are unmounted. */
+export const LIGHT_COLORS: Partial<Record<ColorVariable, string>> = {
+  [ColorVariable.ON_PRIMARY_COLOR]: '#ffffff',
+  [ColorVariable.DIFF_ADDED_COLOR]: '#1e8e3e',
+  [ColorVariable.DIFF_ADDED_BG_COLOR]: '#e6f4ea',
+  [ColorVariable.DIFF_ADDED_INK_COLOR]: '#137333',
+  [ColorVariable.DIFF_DELETED_COLOR]: '#d93025',
+  [ColorVariable.DIFF_DELETED_BG_COLOR]: '#fce8e6',
+  [ColorVariable.DIFF_DELETED_INK_COLOR]: '#c5221f',
+  [ColorVariable.DIFF_MODIFIED_COLOR]: '#f29900',
+  [ColorVariable.DIFF_MODIFIED_BG_COLOR]: '#fef7e0',
+  [ColorVariable.DIFF_MODIFIED_INK_COLOR]: '#a95c00',
+  [ColorVariable.DIFF_TRANSFORMED_COLOR]: '#1a73e8',
+  [ColorVariable.DIFF_TRANSFORMED_BG_COLOR]: '#e8f0fe',
+  [ColorVariable.DIFF_TRANSFORMED_INK_COLOR]: '#174ea6',
+};
+
+/** Fallback dark-mode hex values when CSS custom properties are unmounted. */
+export const DARK_COLORS: Partial<Record<ColorVariable, string>> = {
+  [ColorVariable.ON_PRIMARY_COLOR]: '#062e6f',
+  [ColorVariable.DIFF_ADDED_COLOR]: '#5bb974',
+  [ColorVariable.DIFF_ADDED_BG_COLOR]: '#1e3a29',
+  [ColorVariable.DIFF_ADDED_INK_COLOR]: '#81c995',
+  [ColorVariable.DIFF_DELETED_COLOR]: '#ee675c',
+  [ColorVariable.DIFF_DELETED_BG_COLOR]: '#3f2222',
+  [ColorVariable.DIFF_DELETED_INK_COLOR]: '#f28b82',
+  [ColorVariable.DIFF_MODIFIED_COLOR]: '#fcc934',
+  [ColorVariable.DIFF_MODIFIED_BG_COLOR]: '#3a2e16',
+  [ColorVariable.DIFF_MODIFIED_INK_COLOR]: '#fdd663',
+  [ColorVariable.DIFF_TRANSFORMED_COLOR]: '#8ab4f8',
+  [ColorVariable.DIFF_TRANSFORMED_BG_COLOR]: '#1c3254',
+  [ColorVariable.DIFF_TRANSFORMED_INK_COLOR]: '#aecbfa',
+};
 
 /**
  * Service to manage theme for the visualizer.
@@ -102,23 +149,37 @@ export class VisualizerThemeService {
     this.themeRevision.update((revision) => revision + 1);
   }
 
-  getColor(variable: ColorVariable): string {
+  /**
+   * Resolves a CSS theme variable on the visualizer root, returning
+   * `undefined` when the root is uninitialized or the token is unset.
+   */
+  getOptionalColor(variable: ColorVariable): string | undefined {
     const cacheKey = `${this.appService.theme()}__${variable}`;
     const cachedColor = this.colorCache[cacheKey];
     if (cachedColor) {
       return cachedColor;
     }
     if (!this.root?.nativeElement) {
-      return 'pink';
+      return undefined;
     }
     const resolved = window
       .getComputedStyle(this.root.nativeElement)
       .getPropertyValue(variable)
       .trim();
     if (resolved === '') {
-      return 'pink';
+      return undefined;
     }
     this.colorCache[cacheKey] = resolved;
     return resolved;
+  }
+
+  getColor(variable: ColorVariable): string {
+    const resolved = this.getOptionalColor(variable);
+    if (resolved !== undefined) {
+      return resolved;
+    }
+    const palette =
+      this.appService.theme() === 'dark' ? DARK_COLORS : LIGHT_COLORS;
+    return palette[variable] ?? 'pink';
   }
 }

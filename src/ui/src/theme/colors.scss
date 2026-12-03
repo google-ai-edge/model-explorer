@@ -47,7 +47,8 @@
   --me-error-container-color: #fce8e6;
   --me-error-text-color: #d93025;
   --me-tooltip-bg-color: rgba(0, 0, 0, 0.9);
-  --me-bubble-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+  --me-bubble-shadow:
+    0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
   --me-edge-color: #aaa;
   --me-edge-dimmed-color: #eaeaea;
   --me-group-node-bg-color1: #f0f4f8;
@@ -64,6 +65,18 @@
   --me-artificial-groups-border-color: #800080;
   --me-search-results-highlight-color: #f5d55a;
   --me-active-panel-bar-bg-color: #ea8600;
+  --me-diff-added-color: #1e8e3e;
+  --me-diff-added-bg-color: #e6f4ea;
+  --me-diff-added-ink-color: #137333;
+  --me-diff-deleted-color: #d93025;
+  --me-diff-deleted-bg-color: #fce8e6;
+  --me-diff-deleted-ink-color: #c5221f;
+  --me-diff-modified-color: #f29900;
+  --me-diff-modified-bg-color: #fef7e0;
+  --me-diff-modified-ink-color: #a95c00;
+  --me-diff-transformed-color: #1a73e8;
+  --me-diff-transformed-bg-color: #e8f0fe;
+  --me-diff-transformed-ink-color: #174ea6;
 }
 
 @mixin dark-colors {
@@ -99,7 +112,8 @@
   --me-error-container-color: #523a3b;
   --me-error-text-color: #ee675c;
   --me-tooltip-bg-color: rgba(255, 255, 255, 0.9);
-  --me-bubble-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
+  --me-bubble-shadow:
+    0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
   --me-edge-color: #666;
   --me-edge-dimmed-color: #1f1f1f;
   --me-group-node-bg-color1: #152231;
@@ -116,4 +130,16 @@
   --me-artificial-groups-border-color: #a24e99;
   --me-search-results-highlight-color: #77610c;
   --me-active-panel-bar-bg-color: #f8cd77;
+  --me-diff-added-color: #5bb974;
+  --me-diff-added-bg-color: #1e3a29;
+  --me-diff-added-ink-color: #81c995;
+  --me-diff-deleted-color: #ee675c;
+  --me-diff-deleted-bg-color: #3f2222;
+  --me-diff-deleted-ink-color: #f28b82;
+  --me-diff-modified-color: #fcc934;
+  --me-diff-modified-bg-color: #3a2e16;
+  --me-diff-modified-ink-color: #fdd663;
+  --me-diff-transformed-color: #8ab4f8;
+  --me-diff-transformed-bg-color: #1c3254;
+  --me-diff-transformed-ink-color: #aecbfa;
 }

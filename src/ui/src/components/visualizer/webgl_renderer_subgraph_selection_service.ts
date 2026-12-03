@@ -56,6 +56,7 @@ export class WebglRendererSubgraphSelectionService {
   );
 
   private curSubgraphSelectedNodeIds: Record<string, boolean> = {};
+  private readonly renderedMarkerWidths = new Map<string, number>();
   private readonly subgraphsSelectedNodeMarkerBgs = new WebglRoundedRectangles(
     99,
     this.visualizerThemeService,
@@ -83,7 +84,12 @@ export class WebglRendererSubgraphSelectionService {
   }
 
   renderSubgraphSelectedNodeMarkers() {
+    const prevWidths = new Map(this.renderedMarkerWidths);
     if (!this.enableSubgraphSelection) {
+      this.renderedMarkerWidths.clear();
+      if (prevWidths.size > 0) {
+        this.webglRenderer.handleSubgraphSelectionMarkersChanged?.();
+      }
       return;
     }
 
@@ -93,6 +99,9 @@ export class WebglRendererSubgraphSelectionService {
     this.clearSubgraphSelectedNodeMarkers();
 
     if (nodeIds.length === 0) {
+      if (prevWidths.size > 0) {
+        this.webglRenderer.handleSubgraphSelectionMarkersChanged?.();
+      }
       this.webglRendererThreejsService.render();
       return;
     }
@@ -160,6 +169,7 @@ export class WebglRendererSubgraphSelectionService {
       const width =
         SUBGRAPH_SELECTION_MARKER_SIZE * (selectedNodeCounts >= 1000 ? 2 : 1.5);
       const height = SUBGRAPH_SELECTION_MARKER_SIZE;
+      this.renderedMarkerWidths.set(nodeId, width);
       rectangles.push({
         id: nodeId,
         index: rectangles.length,
@@ -190,6 +200,7 @@ export class WebglRendererSubgraphSelectionService {
       const y = this.webglRenderer.getNodeY(node);
       const width = SUBGRAPH_SELECTION_MARKER_SIZE;
       const height = SUBGRAPH_SELECTION_MARKER_SIZE;
+      this.renderedMarkerWidths.set(nodeId, width);
       rectangles.push({
         id: nodeId,
         index: rectangles.length,
@@ -249,13 +260,36 @@ export class WebglRendererSubgraphSelectionService {
       this.subgraphsSelectedNodeMarkerBgs.updateAnimationProgress(t);
       this.subgraphSelectedNodeMarkerTexts.updateAnimationProgress(t);
     });
+    if (this.hasMarkerWidthsChanged(prevWidths)) {
+      this.webglRenderer.handleSubgraphSelectionMarkersChanged?.();
+    }
+  }
+
+  /** Returns the rendered subgraph-selection marker width for `nodeId`, or 0. */
+  getMarkerWidthForNode(nodeId: string): number {
+    return this.renderedMarkerWidths.get(nodeId) ?? 0;
   }
 
   get enableSubgraphSelection(): boolean {
     return this.appService.config()?.enableSubgraphSelection === true;
   }
 
+  private hasMarkerWidthsChanged(
+    prevWidths: ReadonlyMap<string, number>,
+  ): boolean {
+    if (prevWidths.size !== this.renderedMarkerWidths.size) {
+      return true;
+    }
+    for (const [nodeId, width] of this.renderedMarkerWidths) {
+      if (prevWidths.get(nodeId) !== width) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private clearSubgraphSelectedNodeMarkers() {
+    this.renderedMarkerWidths.clear();
     for (const mesh of [
       this.subgraphsSelectedNodeMarkerBgs.mesh,
       this.subgraphSelectedNodeMarkerTexts.mesh,

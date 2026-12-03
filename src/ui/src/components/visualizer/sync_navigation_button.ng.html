@@ -51,6 +51,27 @@ limitations under the License.
         </div>
       </div>
     </div>
+    @if (diffCounts(); as counts) {
+      <div class="diff-summary-chip"
+          role="group"
+          [attr.aria-label]="diffSummaryLabel()"
+          [matTooltip]="diffSummaryLabel()">
+        <span class="diff-count" [class.zero]="counts.added === 0">
+          <span class="diff-swatch diff-pill added" aria-hidden="true">A</span>{{counts.added}}
+        </span>
+        <span class="diff-count" [class.zero]="counts.deleted === 0">
+          <span class="diff-swatch diff-pill deleted" aria-hidden="true">D</span>{{counts.deleted}}
+        </span>
+        <span class="diff-count" [class.zero]="counts.modified === 0">
+          <span class="diff-swatch diff-pill modified" aria-hidden="true">
+            <span class="diff-dot"></span>
+          </span>{{counts.modified}}
+        </span>
+        <span class="diff-count" [class.zero]="counts.transformed === 0">
+          <span class="diff-swatch diff-pill transformed" aria-hidden="true">T</span>{{counts.transformed}}
+        </span>
+      </div>
+    }
     @for (mode of allSyncModes; track mode) {
       <div class="section">
         <div class="select-container">
