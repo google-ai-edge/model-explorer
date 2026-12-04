@@ -90,12 +90,6 @@ $blue-palette-dark: (
 // Angular Material theme file.
 // See https://material.angular.io/guide/theming for more details.
 
-// The `mat.core` mixin applies common styles used by multiple
-// components, such ripples, overlays, high contrast mode, etc.
-// copybara:insert_begin(external)
-// @include mat.core();
-// copybara:insert_end
-
 // Define the application's color palettes.
 $primary: mat.m2-define-palette($blue-palette, 600);
 $accent: mat.m2-define-palette($blue-palette, 600);
