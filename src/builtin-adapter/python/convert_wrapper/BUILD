@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@org_tensorflow//tensorflow:pytype.default.bzl", "pytype_strict_library")
+load("@rules_python//python:defs.bzl", "py_library")
 
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
 )
 
-pytype_strict_library(
+py_library(
     name = "_pywrap_convert_wrapper",
     srcs = ["_pywrap_convert_wrapper.py"],
     deps = [

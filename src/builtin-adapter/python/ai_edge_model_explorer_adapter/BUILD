@@ -13,8 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@rules_python//python:defs.bzl", "py_library")
 load("@rules_python//python:packaging.bzl", "py_package", "py_wheel")
-load("@org_tensorflow//tensorflow:pytype.default.bzl", "pytype_strict_library")
 load(
     "//:version.bzl",
     "VERSION",
@@ -31,12 +31,12 @@ genrule(
     cmd = "echo '__version__ = \"'" + VERSION + "'\"' > $@",
 )
 
-pytype_strict_library(
+py_library(
     name = "version",
     srcs = [":version_py"],
 )
 
-pytype_strict_library(
+py_library(
     name = "ai_edge_model_explorer_adapter",
     srcs = [
         "__init__.py",
@@ -109,7 +109,7 @@ filegroup(
     }),
 )
 
-pytype_strict_library(
+py_library(
     name = "_ffi",
     srcs = ["_ffi.py"],
     data = [":default_libs"],
