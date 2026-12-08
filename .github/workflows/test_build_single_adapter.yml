@@ -13,10 +13,10 @@ on:
       runner:
         description: "Target Platform Runner"
         required: true
-        default: linux-x86-n2-16
+        default: linux-x86-n4-16
         type: choice
         options:
-          - linux-x86-n2-16
+          - linux-x86-n4-16
           - macos-latest
           - ubuntu-24.04-arm
       REFRESH_CACHE:
@@ -32,7 +32,7 @@ jobs:
   test-build:
     name: "Test Build (${{ inputs.runner }})"
     runs-on: ${{ inputs.runner }}
-    container: ${{ inputs.runner == 'linux-x86-n2-16' && 'us-docker.pkg.dev/ml-oss-artifacts-published/ml-public-container/ml-build:latest' || null }} # zizmor: ignore[unpinned-images]
+    container: ${{ inputs.runner == 'linux-x86-n4-16' && 'us-docker.pkg.dev/ml-oss-artifacts-published/ml-public-container/ml-build:latest' || null }} # zizmor: ignore[unpinned-images]
     defaults:
       run:
         working-directory: src/builtin-adapter
@@ -44,7 +44,7 @@ jobs:
       REFRESH_CACHE: ${{ inputs.REFRESH_CACHE }}
     steps:
       - name: Install Git LFS
-        if: inputs.runner == 'linux-x86-n2-16'
+        if: inputs.runner == 'linux-x86-n4-16'
         working-directory: .
         run: |
           sudo apt-get update && sudo apt-get install -y git-lfs
@@ -62,7 +62,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install System Dependencies
-        if: inputs.runner == 'linux-x86-n2-16'
+        if: inputs.runner == 'linux-x86-n4-16'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libc++-18-dev libc++abi-18-dev llvm-18 clang-18
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
