@@ -25,9 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [linux-x86-n2-16, ubuntu-24.04-arm, macos-latest]
+        runner: [linux-x86-n4-16, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.runner == 'linux-x86-n2-16' && 'us-docker.pkg.dev/ml-oss-artifacts-published/ml-public-container/ml-build:latest' || null }} # zizmor: ignore[unpinned-images]
+    container: ${{ matrix.runner == 'linux-x86-n4-16' && 'us-docker.pkg.dev/ml-oss-artifacts-published/ml-public-container/ml-build:latest' || null }} # zizmor: ignore[unpinned-images]
     defaults:
       run:
         working-directory: src/builtin-adapter
@@ -39,7 +39,7 @@ jobs:
       REFRESH_CACHE: ${{ inputs.REFRESH_CACHE }}
     steps:
       - name: Install Git LFS
-        if: matrix.runner == 'linux-x86-n2-16'
+        if: matrix.runner == 'linux-x86-n4-16'
         working-directory: .
         run: |
           sudo apt-get update && sudo apt-get install -y git-lfs
@@ -57,7 +57,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install System Dependencies
-        if: matrix.runner == 'linux-x86-n2-16'
+        if: matrix.runner == 'linux-x86-n4-16'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libc++-18-dev libc++abi-18-dev llvm-18 clang-18
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
