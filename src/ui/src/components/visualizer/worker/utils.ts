@@ -22,6 +22,48 @@ import {
   WorkerEventType,
 } from '../common/worker_events';
 
+type WorkerStageDetails = Record<string, unknown>;
+
+/** Logs the start of a worker processing stage and returns its start time. */
+export function logWorkerStageStart(
+  paneId: string,
+  label: string,
+  details: WorkerStageDetails = {},
+): number {
+  const startTime = performance.now();
+  console.info(`[Model Explorer worker][${paneId}] START ${label}`, details);
+  return startTime;
+}
+
+/** Logs the end of a worker processing stage. */
+export function logWorkerStageEnd(
+  paneId: string,
+  label: string,
+  startTime: number,
+  details: WorkerStageDetails = {},
+) {
+  const elapsedMs = performance.now() - startTime;
+  console.info(`[Model Explorer worker][${paneId}] END ${label}`, {
+    elapsedMs,
+    ...details,
+  });
+}
+
+/** Runs a worker processing stage with start/end logs. */
+export function runLoggedWorkerStage<T>(
+  paneId: string,
+  label: string,
+  fn: () => T,
+  details: WorkerStageDetails = {},
+): T {
+  const startTime = logWorkerStageStart(paneId, label, details);
+  try {
+    return fn();
+  } finally {
+    logWorkerStageEnd(paneId, label, startTime);
+  }
+}
+
 /** Updates processing progress. */
 export function updateProcessingProgress(
   paneId: string,

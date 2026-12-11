@@ -268,6 +268,13 @@ export class HomePage implements AfterViewInit {
 
     // Sync navigation.
     this.syncNavigation = this.urlService.getSyncNavigation();
+    console.warn('[Model Explorer startup] HomePage initialized', {
+      benchmark: this.benchmark,
+      initialUiStatePanes: this.initialUiState?.paneStates?.length ?? 0,
+      remoteNodeDataPaths: this.remoteNodeDataPaths.length,
+      remoteNodeDataTargetModels: this.remoteNodeDataTargetModels.length,
+      syncMode: this.syncNavigation?.mode,
+    });
   }
 
   ngAfterViewInit() {
@@ -428,6 +435,12 @@ export class HomePage implements AfterViewInit {
       }
 
       const modelName = event.modelGraph.collectionLabel;
+      console.warn('[Model Explorer startup] Model graph processed', {
+        graphId: event.modelGraph.id,
+        collectionLabel: modelName,
+        remoteNodeDataPaths: this.remoteNodeDataPaths.length,
+        syncMode: this.syncNavigation?.mode,
+      });
       let loadPromise = this.collectionNodeDataLoadPromises.get(modelName);
       if (!loadPromise) {
         const newLoadPromise = this.loadStartupNodeDataForCollection(
@@ -451,6 +464,12 @@ export class HomePage implements AfterViewInit {
       this.applyDefaultNodeDataRun(event);
 
       if (this.syncNavigation) {
+        console.warn('[Model Explorer startup] Loading sync navigation data', {
+          graphId: event.modelGraph.id,
+          collectionLabel: modelName,
+          syncMode: this.syncNavigation.mode,
+        });
+
         const startupSyncData = this.urlService.getStartupSyncData();
         const syncNavigationService =
           this.modelGraphVisualizer?.syncNavigationService;
@@ -683,9 +702,15 @@ export class HomePage implements AfterViewInit {
 
       // Load models encoded in url or startup configuration.
       const models = this.urlService.getModels();
+      console.warn('[Model Explorer startup] Extensions loaded', {
+        modelCount: models?.length ?? 0,
+        models: models?.map((model) => model.url) ?? [],
+      });
       if (models != null && models.length > 0) {
+        console.warn('[Model Explorer startup] Starting URL model processing');
         this.modelSourceInput.startProcessingModelSource(models);
       } else {
+        console.warn('[Model Explorer startup] No URL models to process');
         this.initialUiState = undefined;
       }
     } catch (err) {

@@ -51,7 +51,7 @@ import {VisualizerConfig} from '../common/visualizer_config';
 import {ProcessingLabel} from '../common/worker_events';
 
 import {getLayoutGraph} from './graph_layout';
-import {updateProcessingProgress} from './utils';
+import {runLoggedWorkerStage, updateProcessingProgress} from './utils';
 
 const CONST_VALUE_REGEX = /dense<([^>]*)>/;
 
@@ -88,32 +88,67 @@ export class GraphProcessor {
   process(): ModelGraph {
     const modelGraph = this.createEmptyModelGraph();
 
-    this.processNodes(modelGraph);
-    this.processEdgeRelationships(modelGraph);
+    runLoggedWorkerStage(
+      this.paneId,
+      ProcessingLabel.PROCESSING_NODES_AND_EDGES,
+      () => {
+        this.processNodes(modelGraph);
+        this.processEdgeRelationships(modelGraph);
+      },
+      {inputNodes: this.graph.nodes.length},
+    );
     updateProcessingProgress(
       this.paneId,
       ProcessingLabel.PROCESSING_NODES_AND_EDGES,
     );
 
-    this.processNamespaceRelationships(modelGraph);
+    runLoggedWorkerStage(
+      this.paneId,
+      ProcessingLabel.PROCESSING_LAYER_NAMESPACES,
+      () => {
+        this.processNamespaceRelationships(modelGraph);
+      },
+      {modelNodes: modelGraph.nodes.length},
+    );
     updateProcessingProgress(
       this.paneId,
       ProcessingLabel.PROCESSING_LAYER_NAMESPACES,
     );
 
-    this.generateLayoutGraphConnections(modelGraph);
+    runLoggedWorkerStage(
+      this.paneId,
+      ProcessingLabel.PROCESSING_LAYOUT_DATA,
+      () => {
+        this.generateLayoutGraphConnections(modelGraph);
+      },
+      {modelNodes: modelGraph.nodes.length},
+    );
     updateProcessingProgress(
       this.paneId,
       ProcessingLabel.PROCESSING_LAYOUT_DATA,
     );
 
-    this.splitLargeGroupNodes(modelGraph);
+    runLoggedWorkerStage(
+      this.paneId,
+      ProcessingLabel.SPLITTING_LARGE_LAYERS,
+      () => {
+        this.splitLargeGroupNodes(modelGraph);
+      },
+      {modelNodes: modelGraph.nodes.length},
+    );
     updateProcessingProgress(
       this.paneId,
       ProcessingLabel.SPLITTING_LARGE_LAYERS,
     );
 
-    this.populateDescendantsAndCounts(modelGraph);
+    runLoggedWorkerStage(
+      this.paneId,
+      'Populating descendants and counts',
+      () => {
+        this.populateDescendantsAndCounts(modelGraph);
+      },
+      {modelNodes: modelGraph.nodes.length},
+    );
 
     return modelGraph;
   }

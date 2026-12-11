@@ -77,6 +77,12 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
   ) {}
 
   async loadModels(modelItems: ModelItem[]) {
+    console.warn('[Model Explorer startup] loadModels start', {
+      itemCount: modelItems.length,
+      selectedItems: modelItems
+        .filter((item) => item.selected)
+        .map((item) => ({path: item.path, type: item.type})),
+    });
     // Create tasks for loading models in the given model items.
     const tasks: Array<Promise<GraphCollection[]>> = [];
     for (let i = 0; i < modelItems.length; i++) {
@@ -91,7 +97,16 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
     }
 
     // Run tasks in parallel and gather results.
+    console.warn('[Model Explorer startup] Awaiting model load tasks', {
+      taskCount: tasks.length,
+    });
     const graphCollectionsList: GraphCollection[][] = await Promise.all(tasks);
+    console.warn('[Model Explorer startup] Model load tasks complete', {
+      collectionCounts: graphCollectionsList.map((collections) => collections.length),
+      graphCounts: graphCollectionsList.map((collections) =>
+        collections.reduce((count, collection) => count + collection.graphs.length, 0),
+      ),
+    });
 
     // Process error messages.
     for (const modelItem of modelItems) {
@@ -105,7 +120,15 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
       graphCollectionsList.find((collections) => collections.length === 0) ==
       null
     ) {
-      this.loadedGraphCollections.set(graphCollectionsList.flat());
+      const loadedGraphCollections = graphCollectionsList.flat();
+      console.warn('[Model Explorer startup] Setting loaded graph collections', {
+        collectionCount: loadedGraphCollections.length,
+        collections: loadedGraphCollections.map((collection) => ({
+          label: collection.label,
+          graphCount: collection.graphs.length,
+        })),
+      });
+      this.loadedGraphCollections.set(loadedGraphCollections);
     }
   }
 
@@ -113,6 +136,11 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
     modelItem: ModelItem,
     modelIndex?: number,
   ): Promise<GraphCollection[]> {
+    console.warn('[Model Explorer startup] loadModel start', {
+      path: modelItem.path,
+      type: modelItem.type,
+      adapterId: modelItem.selectedAdapter?.id,
+    });
     modelItem.status.set(ModelItemStatus.PROCESSING);
     let result: GraphCollection[] = [];
 
@@ -180,9 +208,20 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
             // server.
             if (modelItem.type === ModelItemType.GRAPH_JSONS_FROM_SERVER) {
               // Load the json from backend.
+              console.warn('[Model Explorer startup] Loading graphs JSON from server', {
+                path: modelItem.path,
+              });
               result = await this.loadGraphsFromBackendGraphsJson(
                 modelItem.path,
               );
+              console.warn('[Model Explorer startup] Loaded graphs JSON from server', {
+                path: modelItem.path,
+                collectionCount: result.length,
+                graphCount: result.reduce(
+                  (count, collection) => count + collection.graphs.length,
+                  0,
+                ),
+              });
               modelItem.status.set(ModelItemStatus.DONE);
             }
             // Typical use cases where users pick a json file.
@@ -249,15 +288,38 @@ export class ModelLoaderService implements ModelLoaderServiceInterface {
     const lastSlashIndex = partsStr.lastIndexOf('/');
     const name = partsStr.substring(0, lastSlashIndex);
     const index = Number(partsStr.substring(lastSlashIndex + 1));
+
+    console.warn('[Model Explorer startup] Fetching backend graphs JSON', {
+      index,
+    });
+
     const resp = await apiFetch(
       `${LOAD_GRAPHS_JSON_API_PATH}?graph_index=${index}`,
     );
+
+    console.warn('[Model Explorer startup] Backend graphs JSON response', {
+      index,
+      ok: resp.ok,
+      status: resp.status,
+    });
+
     const json = (await resp.json()) as AdapterConvertResponse;
-    return this.processAdapterConvertResponse(
+    const result = this.processAdapterConvertResponse(
       json,
       name,
       InternalAdapterExtId.JSON_LOADER,
     );
+
+    console.warn('[Model Explorer startup] Processed backend graphs JSON', {
+      index,
+      collectionCount: result.length,
+      graphCount: result.reduce(
+        (count, collection) => count + collection.graphs.length,
+        0,
+      ),
+    });
+
+    return result;
   }
 
   private async uploadModelFile(

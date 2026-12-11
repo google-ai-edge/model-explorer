@@ -779,6 +779,12 @@ export abstract class ModelGraphVisualizerBase
   }
 
   async loadRemoteNodeDataPaths(paths: string[], modelGraph: ModelGraph) {
+    console.warn('[Model Explorer startup] Loading remote node data paths', {
+      graphId: modelGraph.id,
+      collectionLabel: modelGraph.collectionLabel,
+      pathCount: paths.length,
+    });
+
     await Promise.all(
       paths.map((path) =>
         this.nodeDataProviderExtensionService.addRunFromRemoteSource(
@@ -787,6 +793,12 @@ export abstract class ModelGraphVisualizerBase
         ),
       ),
     );
+
+    console.warn('[Model Explorer startup] Loaded remote node data paths', {
+      graphId: modelGraph.id,
+      collectionLabel: modelGraph.collectionLabel,
+      pathCount: paths.length,
+    });
   }
 
   setVisualizerConfig(config: VisualizerConfig) {

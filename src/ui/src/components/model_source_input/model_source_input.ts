@@ -211,6 +211,10 @@ export class ModelSourceInput {
 
   /** Called by homepage to start processing model sources restored from URL. */
   startProcessingModelSource(modelSources: ModelSource[]) {
+    console.warn('[Model Explorer startup] startProcessingModelSource', {
+      modelCount: modelSources.length,
+      models: modelSources.map((modelSource) => modelSource.url),
+    });
     // Populate model items with the data in modelSources.
     this.modelItems = modelSources.map((modelSource) => {
       // This model is the processed json graphs loaded from server
@@ -271,10 +275,23 @@ export class ModelSourceInput {
       }
     });
     this.changeDetectorRef.detectChanges();
+    console.warn('[Model Explorer startup] Created model items', {
+      itemCount: this.modelItems.length,
+      selectedCount: this.modelItems.filter((item) => item.selected).length,
+      items: this.modelItems.map((item) => ({
+        path: item.path,
+        type: item.type,
+        selected: item.selected,
+        adapterId: item.selectedAdapter?.id,
+      })),
+    });
 
     // Start processing.
     if (this.modelItems.some((item) => item.selected)) {
+      console.warn('[Model Explorer startup] Triggering view selected models');
       this.handleClickViewSelectedModels();
+    } else {
+      console.warn('[Model Explorer startup] No selected model items');
     }
   }
 
