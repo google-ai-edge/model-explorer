@@ -1048,7 +1048,9 @@ export abstract class ModelGraphVisualizerBase
         if (
           graph.id === graphId &&
           // The old url has the collectionLabel set to ''.
-          (collectionLabel === '' || graph.collectionLabel === collectionLabel)
+          (collectionLabel === '' ||
+            collection.label === collectionLabel ||
+            graph.collectionLabel === collectionLabel)
         ) {
           return graph;
         }
