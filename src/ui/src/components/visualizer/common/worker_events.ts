@@ -93,6 +93,8 @@ export declare interface ExpandOrCollapseGroupNodeRequest
   all?: boolean;
   // Timestamp of when the request is sent.
   ts?: number;
+  /** The renderer busy-state token associated with this request. */
+  busyRequestId?: string;
   config?: VisualizerConfig;
   // Whether to reserve terminal output stub clearance during layout.
   edgeTensorMode?: boolean;
@@ -104,6 +106,8 @@ export declare interface ExpandOrCollapseGroupNodeResponse
   eventType: WorkerEventType.EXPAND_OR_COLLAPSE_GROUP_NODE_RESP;
   modelGraph: ModelGraph;
   expanded: boolean;
+  /** The renderer busy-state token associated with the source request. */
+  busyRequestId?: string;
   // undefined when expanding/collapsing from root.
   groupNodeId?: string;
   rendererId: string;
@@ -131,6 +135,8 @@ export declare interface RelayoutGraphRequest extends WorkerEventBase {
   forRestoringSnapshotAfterTogglingFlattenLayers?: boolean;
   nodeStylerQueries?: NodeStylerRule[];
   triggerNavigationSync?: boolean;
+  /** The renderer busy-state token associated with this request. */
+  busyRequestId?: string;
   config?: VisualizerConfig;
   // Whether to reserve terminal output stub clearance during layout.
   edgeTensorMode?: boolean;
@@ -141,6 +147,8 @@ export declare interface RelayoutGraphResponse extends WorkerEventBase {
   eventType: WorkerEventType.RELAYOUT_GRAPH_RESP;
   modelGraph: ModelGraph;
   selectedNodeId: string;
+  /** The renderer busy-state token associated with the source request. */
+  busyRequestId?: string;
   rendererId: string;
   forRestoringUiState?: boolean;
   rectToZoomFit?: Rect;
@@ -160,6 +168,8 @@ export declare interface LocateNodeRequest extends WorkerEventBase {
   rendererId: string;
   noNodeShake?: boolean;
   select?: boolean;
+  /** The renderer busy-state token associated with this request. */
+  busyRequestId?: string;
   config?: VisualizerConfig;
   // Whether to reserve terminal output stub clearance during layout.
   edgeTensorMode?: boolean;
@@ -170,6 +180,8 @@ export declare interface LocateNodeResponse extends WorkerEventBase {
   eventType: WorkerEventType.LOCATE_NODE_RESP;
   modelGraph: ModelGraph;
   nodeId: string;
+  /** The renderer busy-state token associated with the source request. */
+  busyRequestId?: string;
   rendererId: string;
   // See comments above.
   deepestExpandedGroupNodeIds: string[];
