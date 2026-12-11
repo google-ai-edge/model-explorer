@@ -343,9 +343,24 @@ export class GraphExpander {
       )
       .map((node) => node.id);
 
-    // Expand from them.
+    // Expand from them. Re-layout the root even when there are no groups,
+    // because clearLayoutData() cleared the root op-node dimensions above.
     if (deepestGroupNodeIds.length > 0) {
       this.expandFromDeepestGroupNodes(deepestGroupNodeIds);
+    } else {
+      const layout = new GraphLayout(
+        this.modelGraph,
+        this.dagre,
+        this.showOnNodeItemTypes,
+        this.nodeDataProviderRuns,
+        this.selectedNodeDataProviderRunId,
+        this.testMode,
+        this.config,
+      );
+      layout.layout();
+      if (this.testMode) {
+        this.dagreGraphs.push(layout.dagreGraph);
+      }
     }
 
     return deepestGroupNodeIds;
