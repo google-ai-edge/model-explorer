@@ -779,9 +779,12 @@ def start(
 
     if len(url_params) > 0:
       server_address = f'{server_address}/?{"&".join(url_params)}'
+    # Flush immediately so subprocess clients can detect the ready URL even
+    # though the server stays alive and stdout may be block-buffered when piped.
     print(
         f'\nStarting Model Explorer server at:\n{server_address}\n\nPress'
-        ' Ctrl+C to stop.'
+        ' Ctrl+C to stop.',
+        flush=True,
     )
     if not no_open_in_browser:
       webbrowser.open_new_tab(f'{server_address}')
