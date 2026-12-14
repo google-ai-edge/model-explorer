@@ -151,8 +151,17 @@ absl::StatusOr<TfMetadata> ObtainTfMetadata(absl::string_view model_path) {
     const tensorflow::SavedObjectGraph& object_graph_def =
         saved_model.meta_graphs()[0].object_graph_def();
     const auto& saved_object_nodes = object_graph_def.nodes();
+    if (saved_object_nodes.empty()) {
+      return absl::InvalidArgumentError(
+          "SavedModel object_graph_def has no nodes.");
+    }
     // According to saved_object_graph.proto, nodes[0] indicates root node.
-    for (const auto& child : object_graph_def.nodes()[0].children()) {
+    for (const auto& child : saved_object_nodes[0].children()) {
+      if (child.node_id() < 0 || child.node_id() >= saved_object_nodes.size()) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Invalid SavedModel object graph child node_id ", child.node_id(),
+            " for nodes size ", saved_object_nodes.size(), "."));
+      }
       if (saved_object_nodes[child.node_id()].has_function()) {
         tf_metadata.exported_names_vector.push_back(child.local_name());
       }
