@@ -345,6 +345,7 @@ export class ModelSourceInput {
     const modelItems: ModelItem[] = modelPath
       .trim()
       .split(',')
+      .map((url) => this.normalizeEnteredModelPath(url))
       .filter((url) => url.trim() !== '')
       .map((url) => {
         const adapterCandidates = getAdapterCandidates(
@@ -606,21 +607,47 @@ export class ModelSourceInput {
       return true;
     }
 
-    if (this.isInternal) {
-      const path = (this.curFilePath.value || '').toLowerCase().trim();
-      return (
-        (path !== '' &&
-          !isInternalStoragePath(path) &&
-          !path.startsWith('http')) ||
-        path === ''
-      );
-    } else {
-      const path = (this.curFilePath.value || '').trim();
-      return (
-        path === '' ||
-        (path !== '' && !path.startsWith('/') && !path.startsWith('~'))
-      );
+    const path = this.normalizeEnteredModelPath(this.curFilePath.value || '');
+    if (path === '') {
+      return true;
     }
+
+    const lower = path.toLowerCase();
+    if (lower.startsWith('http')) {
+      return false;
+    }
+
+    // For local file paths, allow absolute paths on all platforms.
+    // (The UI is used in non-internal builds too, where users commonly paste
+    // Windows drive/UNC paths.)
+    return !this.isAbsoluteFilePath(path) && !isInternalStoragePath(lower);
+  }
+
+  private isAbsoluteFilePath(path: string): boolean {
+    // Unix-like absolute paths.
+    if (path.startsWith('/') || path.startsWith('~')) {
+      return true;
+    }
+    // Windows drive letter: C:\... or C:/...
+    if (/^[a-zA-Z]:[\\/]/.test(path)) {
+      return true;
+    }
+    // Windows UNC: \\server\share\...
+    if (path.startsWith('\\\\')) {
+      return true;
+    }
+    return false;
+  }
+
+  private normalizeEnteredModelPath(path: string): string {
+    let p = (path || '').trim();
+    if (
+      (p.startsWith('"') && p.endsWith('"')) ||
+      (p.startsWith("'") && p.endsWith("'"))
+    ) {
+      p = p.slice(1, -1).trim();
+    }
+    return p;
   }
 
   get isInternal(): boolean {
