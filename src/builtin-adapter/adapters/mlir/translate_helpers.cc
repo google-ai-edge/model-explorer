@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,7 +34,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
-#include "flatbuffers/flexbuffers.h"
+#include "absl/types/span.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -58,6 +59,7 @@
 #include "common/visualize_config.h"
 #include "utils/attribute_printer.h"
 #include "utils/diagnostic_collector.h"
+#include "utils/flexbuffer_utils.h"
 #include "utils/load_opdefs.h"
 #include "utils/namespace_heuristics.h"
 #include "utils/shardy_utils.h"
@@ -165,27 +167,16 @@ std::string GetArgNodeId(int arg_index, absl::string_view parent_node_id) {
 void AddCustomOptions(const ConstBytesAttr& const_bytes_attr,
                       GraphNodeBuilder& builder) {
   llvm::StringRef bytes = const_bytes_attr.getValue();
-  std::vector<uint8_t> custom_options;
-  custom_options.assign(bytes.begin(), bytes.end());
-  if (custom_options.empty()) {
-    // Avoid calling flexbuffers::GetRoot() with empty data. Otherwise it will
-    // crash.
-    //
-    // TODO(yijieyang): We should use a default value for input custom_options
-    // that is not empty to avoid this check.
+  std::optional<std::vector<CustomOptionAttribute>> decoded =
+      DecodeFlexbufferCustomOptions(absl::MakeConstSpan(
+          reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
+  if (!decoded.has_value()) {
+    builder.AppendNodeAttribute("custom_options",
+                                kNonDeserializableCustomOptions);
     return;
   }
-  const flexbuffers::Map& map = flexbuffers::GetRoot(custom_options).AsMap();
-  if (map.IsTheEmptyMap()) {
-    // The custom_options is not empty but not a valid flex buffer map.
-    builder.AppendNodeAttribute("custom_options", "<non-deserializable>");
-    return;
-  }
-  const flexbuffers::TypedVector& keys = map.Keys();
-  for (size_t i = 0; i < keys.size(); ++i) {
-    const char* key = keys[i].AsKey();
-    const flexbuffers::Reference& value = map[key];
-    builder.AppendNodeAttribute(key, value.ToString());
+  for (const CustomOptionAttribute& attr : *decoded) {
+    builder.AppendNodeAttribute(attr.key, attr.value);
   }
 }
 
@@ -298,7 +289,10 @@ void AddJaxNodeNameAndAttribute(Operation& operation,
 
   if (loc_vec.size() > 1) {
     // Removes the last char ']' from op attribute string.
-    llvm::StringRef attr_value = loc_vec[1].substr(0, loc_vec[1].size() - 1);
+    llvm::StringRef attr_value = loc_vec[1];
+    if (!attr_value.empty()) {
+      attr_value = attr_value.drop_back(1);
+    }
     builder.AppendNodeAttribute(/*key=*/"jax_op_attr", attr_value);
   }
 }
@@ -326,7 +320,7 @@ void TfliteMaybeAppendSubgraphs(Operation& operation,
                << " has unsupported nested regions.";
 }
 
-// Adds the block arguments of a function op to the subgraph.
+// Adds the block arguments of a non-external function op to the subgraph.
 // Each block argument is represented as a node under the namespace of
 // `GraphInputs`.
 void AddGraphInputs(const VisualizeConfig& config, mlir::func::FuncOp& fop,
@@ -352,11 +346,12 @@ void AddGraphInputs(const VisualizeConfig& config, mlir::func::FuncOp& fop,
   }
   // Iterates over block arguments of this function op and adds tensor types and
   // shapes. If there are names of model inputs, we also add them to metadata.
-  for (const auto& it : llvm::enumerate(fop.getArgumentTypes())) {
+  for (mlir::BlockArgument arg : fop.getArguments()) {
+    const unsigned arg_index = arg.getArgNumber();
     GraphNodeBuilder builder;
-    const std::string node_id = GetArgNodeId(it.index(), /*parent_node_id=*/"");
-    context.inputs[fop.getArgument(it.index())] = node_id;
-    const std::string node_label = absl::StrFormat("input_%d", it.index());
+    const std::string node_id = GetArgNodeId(arg_index, /*parent_node_id=*/"");
+    context.inputs[arg] = node_id;
+    const std::string node_label = absl::StrFormat("input_%d", arg_index);
     builder.SetNodeInfo(/*node_id_str=*/node_id, /*node_label=*/node_label,
                         /*node_name=*/kGraphInputs);
     // Since each block argument is represented as a node, we only need to add
@@ -364,14 +359,14 @@ void AddGraphInputs(const VisualizeConfig& config, mlir::func::FuncOp& fop,
     builder.AppendAttrToMetadata(EdgeType::kOutput, /*metadata_id=*/0,
                                  kTensorIndex,
                                  absl::StrCat(tensor_counter.increment()));
-    if (it.index() < input_names.size()) {
+    if (arg_index < input_names.size()) {
       builder.AppendAttrToMetadata(EdgeType::kOutput, /*metadata_id=*/0,
-                                   kTensorName, input_names[it.index()]);
+                                   kTensorName, input_names[arg_index]);
     }
     builder.AppendAttrToMetadata(EdgeType::kOutput, /*metadata_id=*/0,
-                                 kTensorShape, GetTypeString(it.value()));
+                                 kTensorShape, GetTypeString(arg.getType()));
 
-    AddBlockArgAttrs(config, fop.getArgAttrDict(it.index()), builder);
+    AddBlockArgAttrs(config, fop.getArgAttrDict(arg_index), builder);
     subgraph.nodes.push_back(std::move(builder).Build());
   }
 }
@@ -519,9 +514,15 @@ absl::Status PopulateInputEdgeInfo(const mlir::Value& val, int input_index,
   std::string source_node_id_str, source_node_output_idx_str;
   Operation* source_node = val.getDefiningOp();
   if (source_node != nullptr) {
-    source_node_id_str = seen_ops.find(source_node)->second;
+    auto it = seen_ops.find(source_node);
+    if (it == seen_ops.end()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Defining operation for operand at index ", input_index, " of node ",
+          builder.GetNodeId(), " was not visited before use."));
+    }
+    source_node_id_str = it->second;
     source_node_output_idx_str =
-        absl::StrCat(llvm::dyn_cast<mlir::OpResult>(val).getResultNumber());
+        absl::StrCat(llvm::cast<mlir::OpResult>(val).getResultNumber());
   } else {
     auto block_arg = mlir::dyn_cast_or_null<mlir::BlockArgument>(val);
     if (block_arg != nullptr) {
@@ -985,6 +986,9 @@ absl::Status AddNode(const VisualizeConfig& config, Operation& operation,
 absl::StatusOr<Subgraph> FuncOpToSubgraph(const VisualizeConfig& config,
                                           FuncOp& fop, bool has_debug_info) {
   Subgraph subgraph(fop.getSymName().str());
+  if (fop.isExternal()) {
+    return subgraph;
+  }
   GraphBuildContext context;
   context.has_debug_info = has_debug_info;
   AddGraphInputs(config, fop, context, subgraph);

@@ -83,6 +83,21 @@ cc_library(
 )
 
 cc_library(
+    name = "flexbuffer_utils",
+    srcs = ["flexbuffer_utils.cc"],
+    hdrs = ["flexbuffer_utils.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
+        "@flatbuffers//:flatbuffers",  # buildcleaner: keep
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+cc_library(
     name = "load_opdefs",
     srcs = ["load_opdefs.cc"],
     hdrs = ["load_opdefs.h"],

@@ -20,8 +20,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,7 +44,6 @@
 #include "absl/types/span.h"
 #include "flatbuffers/base.h"
 #include "flatbuffers/buffer.h"
-#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/vector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -68,14 +68,15 @@
 #include "utils/attribute_printer.h"
 #include "utils/convert_type.h"
 #include "utils/diagnostic_collector.h"
+#include "utils/flexbuffer_utils.h"
 #include "utils/load_opdefs.h"
 #include "utils/namespace_heuristics.h"
 #include "stablehlo/dialect/StablehloOps.h"
 #include "stablehlo/dialect/VhloOps.h"
+#include "tensorflow/compiler/mlir/lite/allocation.h"
 #include "tensorflow/compiler/mlir/lite/core/absl_error_model_builder.h"
 #include "tensorflow/compiler/mlir/lite/flatbuffer_operator.h"
 #include "tensorflow/compiler/mlir/lite/ir/tfl_ops.h"
-#include "tensorflow/compiler/mlir/lite/offset_buffer.h"
 #include "tensorflow/compiler/mlir/lite/schema/schema_generated.h"
 #include "tensorflow/compiler/mlir/lite/schema/schema_utils.h"
 #include "tensorflow/compiler/mlir/lite/utils/const_tensor_utils.h"
@@ -169,6 +170,7 @@ class FlatbufferToJsonConverter {
  public:
   FlatbufferToJsonConverter(const VisualizeConfig& config,
                             std::unique_ptr<FlatBufferModelAbslError> model_ptr,
+                            std::unique_ptr<ModelT> model,
                             StatusReporter* reporter = nullptr);
 
   // Disables copy/move for this class.
@@ -180,6 +182,11 @@ class FlatbufferToJsonConverter {
   absl::StatusOr<Graph> BuildGraph();
 
  private:
+  // Returns a bounds-checked zero-copy slice of the underlying model
+  // allocation at `[offset, offset + size)`.
+  absl::StatusOr<absl::Span<const uint8_t>> GetAllocationSlice(
+      uint64_t offset, uint64_t size) const ABSL_ATTRIBUTE_LIFETIME_BOUND;
+
   // Returns a zero-copy view of `tensor`'s buffer data.
   absl::StatusOr<absl::Span<const uint8_t>> GetBufferSpan(
       const TensorT& tensor) const ABSL_ATTRIBUTE_LIFETIME_BOUND;
@@ -256,12 +263,39 @@ std::string GetOpNameFromOpCode(const OperatorCodeT& op_code) {
   return absl::AsciiStrToLower(tflite::EnumNameBuiltinOperator(builtin_code));
 }
 
+// Returns true if `tensor_index` refers to a valid entry in `tensors`.
+bool IsValidTensorIndex(int tensor_index, const Tensors& tensors) {
+  return tensor_index >= 0 &&
+         static_cast<size_t>(tensor_index) < tensors.size();
+}
+
+// Offsets 0 (unset) and 1 (exporter placeholder) indicate inline buffer data;
+// any `uint64_t` offset > 1 addresses external data in the model allocation.
+bool HasExternalBufferOffset(uint64_t offset) { return offset > 1; }
+
+void CustomOptionsSpanToAttributes(
+    absl::Span<const uint8_t> custom_options, mlir::Builder mlir_builder,
+    llvm::SmallVectorImpl<mlir::NamedAttribute>& attributes) {
+  std::optional<std::vector<CustomOptionAttribute>> decoded =
+      DecodeFlexbufferCustomOptions(custom_options);
+  if (!decoded.has_value()) {
+    attributes.emplace_back(mlir_builder.getNamedAttr(
+        "custom_options",
+        mlir_builder.getStringAttr(kNonDeserializableCustomOptions)));
+    return;
+  }
+  for (const CustomOptionAttribute& attr : *decoded) {
+    attributes.emplace_back(mlir_builder.getNamedAttr(
+        attr.key, mlir_builder.getStringAttr(attr.value)));
+  }
+}
+
 // Returns a list of op names from the given op codes.
 // The index in the list should guarantee to match opcode_index in Operator.
 std::vector<std::string> GetOpNames(const OperatorCodes& op_codes) {
   std::vector<std::string> op_names;
   op_names.reserve(op_codes.size());
-  for (auto& op : op_codes) {
+  for (const auto& op : op_codes) {
     op_names.push_back(GetOpNameFromOpCode(*op));
   }
   return op_names;
@@ -325,8 +359,8 @@ std::string GenerateNodeName(absl::string_view node_label,
   if (tensor_indices.empty()) return "";
   std::vector<std::string> candidate_names;
   for (const int index : tensor_indices) {
-    // Skips the optional inputs which are indicated by -1.
-    if (index < 0) {
+    // Skips optional (-1) and out-of-range tensor indices.
+    if (!IsValidTensorIndex(index, tensors)) {
       continue;
     }
     std::string tensor_name = tensors[index]->name;
@@ -401,6 +435,9 @@ absl::StatusOr<mlir::ElementsAttr> ConvertBufferToAttr(
 void AppendMetadata(EdgeType edge_type, int metadata_id, int tensor_index,
                     SubgraphBuildContext& context, GraphNodeBuilder& builder) {
   const Tensors& tensors = context.subgraph_t.tensors;
+  if (!IsValidTensorIndex(tensor_index, tensors)) {
+    return;
+  }
   const SignatureNameMap& signature_name_map = context.signature_name_map;
   // Appends tensor index.
   builder.AppendAttrToMetadata(edge_type, metadata_id, kTensorIndex,
@@ -516,7 +553,11 @@ void PostProcessSubgraph(Subgraph& subgraph) {
   }
 
   for (absl::string_view node_id : input_node_ids) {
-    GraphNode& node = subgraph.nodes[node_id_to_index[node_id]];
+    auto node_it = node_id_to_index.find(node_id);
+    if (node_it == node_id_to_index.end()) {
+      continue;
+    }
+    GraphNode& node = subgraph.nodes[node_it->second];
     // Only process nodes that are in the root space, so we don't mess up the
     // namespace of nodes that are already in a nested namespace.
     if (!IsInRootSpace(node.node_name)) {
@@ -524,8 +565,11 @@ void PostProcessSubgraph(Subgraph& subgraph) {
     }
     std::vector<std::string> parent_node_names;
     for (const GraphEdge& edge : node.incoming_edges) {
-      const GraphNode& parent_node =
-          subgraph.nodes[node_id_to_index[edge.source_node_id]];
+      auto parent_it = node_id_to_index.find(edge.source_node_id);
+      if (parent_it == node_id_to_index.end()) {
+        continue;
+      }
+      const GraphNode& parent_node = subgraph.nodes[parent_it->second];
       parent_node_names.push_back(parent_node.node_name);
     }
     const std::string shared_namespace = GetSharedNamespace(parent_node_names);
@@ -563,6 +607,26 @@ std::string GetSubgraphName(int subgraph_index, const SubGraphT& subgraph_t,
 }
 
 absl::StatusOr<absl::Span<const uint8_t>>
+FlatbufferToJsonConverter::GetAllocationSlice(uint64_t offset,
+                                              uint64_t size) const {
+  const tflite::Allocation* allocation = model_ptr_->allocation();
+  if (allocation == nullptr || allocation->base() == nullptr) {
+    return absl::InvalidArgumentError("Missing model allocation.");
+  }
+  const uint64_t total_bytes = allocation->bytes();
+  if (offset > total_bytes || size > total_bytes - offset ||
+      size > std::numeric_limits<size_t>::max()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Offset ", offset, " and size ", size,
+                     " exceed allocation size ", total_bytes, "."));
+  }
+  const auto* file_begin_ptr =
+      reinterpret_cast<const uint8_t*>(allocation->base());
+  return absl::MakeConstSpan(file_begin_ptr + offset,
+                             static_cast<size_t>(size));
+}
+
+absl::StatusOr<absl::Span<const uint8_t>>
 FlatbufferToJsonConverter::GetBufferSpan(const TensorT& tensor) const {
   if (tensor.buffer >= model_->buffers.size() ||
       model_->buffers[tensor.buffer] == nullptr) {
@@ -574,26 +638,19 @@ FlatbufferToJsonConverter::GetBufferSpan(const TensorT& tensor) const {
   const uint64_t buffer_offset = buffer.offset;
   const uint64_t buffer_size = buffer.size;
   // Check if constant tensor is stored outside of the flatbuffers.
-  if (tflite::IsValidBufferOffset(buffer_offset)) {
+  if (HasExternalBufferOffset(buffer_offset)) {
     if (!buffer.data.empty()) {
       return absl::InvalidArgumentError(
           "Buffer data and offset cannot be set at the same time.");
     }
-    if (model_ptr_->allocation() == nullptr) {
-      return absl::InvalidArgumentError(absl::StrCat(
-          "Missing model allocation for external buffer of tensor \"",
-          tensor.name, "\"."));
-    }
-    const uint8_t* file_begin_ptr =
-        reinterpret_cast<const uint8_t*>(model_ptr_->allocation()->base());
-    const uint64_t total_bytes = model_ptr_->allocation()->bytes();
-    if (buffer_offset > total_bytes ||
-        buffer_size > total_bytes - buffer_offset) {
+    absl::StatusOr<absl::Span<const uint8_t>> slice =
+        GetAllocationSlice(buffer_offset, buffer_size);
+    if (!slice.ok()) {
       return absl::InvalidArgumentError(
           absl::StrCat("Constant buffer of tensor \"", tensor.name,
                        "\" specified an out of range offset."));
     }
-    return absl::MakeConstSpan(file_begin_ptr + buffer_offset, buffer_size);
+    return slice;
   }
   return absl::MakeConstSpan(buffer.data);
 }
@@ -658,6 +715,15 @@ absl::Status FlatbufferToJsonConverter::AddAuxiliaryNode(
     return absl::OkStatus();
   }
   const Tensors& tensors = context.subgraph_t.tensors;
+  for (const int tensor_index : tensor_indices) {
+    if (tensor_index == -1 && node_type != NodeType::kConstNode) {
+      continue;
+    }
+    if (!IsValidTensorIndex(tensor_index, tensors)) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Invalid tensor index: ", tensor_index));
+    }
+  }
   EdgeMap& edge_map = context.edge_map;
 
   EdgeType edge_type;
@@ -705,7 +771,7 @@ absl::Status FlatbufferToJsonConverter::AddAuxiliaryNode(
     const int tensor_index = tensor_indices[i];
 
     // Skips the optional inputs which are indicated by -1.
-    if (tensor_index < 0) {
+    if (tensor_index == -1) {
       continue;
     }
 
@@ -749,7 +815,7 @@ absl::Status FlatbufferToJsonConverter::SubgraphIdxToAttributes(
   // attribute. This handles the common case for control flow and other ops.
   auto add_symbol_ref_attr = [&](int32_t index,
                                  llvm::StringRef attr_name) -> absl::Status {
-    if (index < 0 || index >= func_names_.size()) {
+    if (index < 0 || static_cast<size_t>(index) >= func_names_.size()) {
       return absl::InvalidArgumentError(
           absl::StrCat("subgraph with index not found: ", index));
     }
@@ -762,8 +828,8 @@ absl::Status FlatbufferToJsonConverter::SubgraphIdxToAttributes(
   if (auto* opts = op.builtin_options.AsCallOnceOptions()) {
     // Special handling for CallOnceOptions as it uses a StringAttr instead of
     // SymbolRefAttr.
-    const uint32_t init_idx = opts->init_subgraph_index;
-    if (init_idx >= func_names_.size()) {
+    const int32_t init_idx = opts->init_subgraph_index;
+    if (init_idx < 0 || static_cast<size_t>(init_idx) >= func_names_.size()) {
       return absl::InvalidArgumentError(
           absl::StrCat("subgraph with index not found: ", init_idx));
     }
@@ -813,7 +879,7 @@ absl::Status FlatbufferToJsonConverter::AddOptionsToNodeAttribute(
     const OperatorT& op, SubgraphBuildContext& context,
     GraphNodeBuilder& builder) {
   llvm::SmallVector<mlir::NamedAttribute, 2> attrs;
-  const OperatorCodeT& op_code = *model_->operator_codes.at(op.opcode_index);
+  const OperatorCodeT& op_code = *model_->operator_codes[op.opcode_index];
   const BuiltinOperator builtin_code = tflite::GetBuiltinCode(&op_code);
   if (builtin_code == tflite::BuiltinOperator_CUSTOM) {
     // Overwrites the node label with the custom op code.
@@ -824,18 +890,15 @@ absl::Status FlatbufferToJsonConverter::AddOptionsToNodeAttribute(
           "Unsupported custom options format: ",
           tflite::EnumNameCustomOptionsFormat(op.custom_options_format)));
     }
-    std::vector<uint8_t> custom_options;
-    if (tflite::IsValidBufferOffset(op.large_custom_options_offset)) {
-      custom_options.resize(op.large_custom_options_size);
-      memcpy(
-          custom_options.data(),
-          reinterpret_cast<const uint8_t*>(model_ptr_->allocation()->base()) +
-              op.large_custom_options_offset,
-          op.large_custom_options_size);
+    absl::Span<const uint8_t> custom_options;
+    if (HasExternalBufferOffset(op.large_custom_options_offset)) {
+      ABSL_ASSIGN_OR_RETURN(custom_options,
+                            GetAllocationSlice(op.large_custom_options_offset,
+                                               op.large_custom_options_size));
     } else {
       custom_options = op.custom_options;
     }
-    CustomOptionsToAttributes(custom_options, mlir_builder_, attrs);
+    CustomOptionsSpanToAttributes(custom_options, mlir_builder_, attrs);
   } else {
     mlir::BuiltinOptionsToAttributes(op.builtin_options, mlir_builder_, attrs);
     mlir::BuiltinOptions2ToAttributes(op.builtin_options_2, mlir_builder_,
@@ -932,8 +995,12 @@ absl::Status FlatbufferToJsonConverter::AddNode(const int node_index,
     const int tensor_index = op.inputs[i];
 
     // Skips the optional inputs which are indicated by -1.
-    if (tensor_index < 0) {
+    if (tensor_index == -1) {
       continue;
+    }
+    if (!IsValidTensorIndex(tensor_index, tensors)) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Invalid input tensor index: ", tensor_index));
     }
     PopulateEdgeInfo(tensor_index, {.target_node_input_id = absl::StrCat(i)},
                      edge_map);
@@ -951,6 +1018,10 @@ absl::Status FlatbufferToJsonConverter::AddNode(const int node_index,
 
   for (int i = 0; i < op.outputs.size(); ++i) {
     const int tensor_index = op.outputs[i];
+    if (!IsValidTensorIndex(tensor_index, tensors)) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Invalid output tensor index: ", tensor_index));
+    }
     AppendMetadata(EdgeType::kOutput, i, tensor_index, context, builder);
     PopulateEdgeInfo(tensor_index,
                      {.source_node_id = node_id_str,
@@ -1036,14 +1107,14 @@ absl::Status FlatbufferToJsonConverter::AddSubgraph(const int subgraph_index,
 FlatbufferToJsonConverter::FlatbufferToJsonConverter(
     const VisualizeConfig& config,
     std::unique_ptr<FlatBufferModelAbslError> model_ptr,
-    StatusReporter* reporter)
+    std::unique_ptr<ModelT> model, StatusReporter* reporter)
     : config_(config),
       op_defs_(LoadTfliteOpdefs()),
       model_ptr_(std::move(model_ptr)),
       mlir_context_(mlir::MLIRContext()),
       mlir_builder_(&mlir_context_),
+      model_(std::move(model)),
       reporter_(reporter) {
-  model_ = std::unique_ptr<ModelT>(model_ptr_->GetModel()->UnPack());
   op_names_ = GetOpNames(model_->operator_codes);
 
   // Registers mlir dialects.
@@ -1092,10 +1163,15 @@ absl::StatusOr<Graph> BuildGraphFromContent(const VisualizeConfig& config,
   std::unique_ptr<FlatBufferModelAbslError> model_ptr =
       FlatBufferModelAbslError::VerifyAndBuildFromBuffer(model_content.data(),
                                                          model_content.size());
-  if (model_ptr == nullptr) {
+  if (model_ptr == nullptr || model_ptr->GetModel() == nullptr) {
     return absl::InvalidArgumentError("Failed to build model from buffer.");
   }
-  FlatbufferToJsonConverter converter(config, std::move(model_ptr), reporter);
+  std::unique_ptr<ModelT> model(model_ptr->GetModel()->UnPack());
+  if (model == nullptr) {
+    return absl::InvalidArgumentError("Failed to unpack FlatBuffer model.");
+  }
+  FlatbufferToJsonConverter converter(config, std::move(model_ptr),
+                                      std::move(model), reporter);
   return converter.BuildGraph();
 }
 
@@ -1217,28 +1293,7 @@ absl::StatusOr<std::string> ConvertLitertlmDirectlyToJson(
 void CustomOptionsToAttributes(
     const std::vector<uint8_t>& custom_options, mlir::Builder mlir_builder,
     llvm::SmallVectorImpl<mlir::NamedAttribute>& attributes) {
-  if (custom_options.empty()) {
-    // Avoid calling flexbuffers::GetRoot() with empty data. Otherwise it will
-    // crash.
-    //
-    // TODO(yijieyang): We should use a default value for input custom_options
-    // that is not empty to avoid this check.
-    return;
-  }
-  const flexbuffers::Map& map = flexbuffers::GetRoot(custom_options).AsMap();
-  if (map.IsTheEmptyMap()) {
-    // The custom_options is not empty but not a valid flex buffer map.
-    attributes.emplace_back(mlir_builder.getNamedAttr(
-        "custom_options", mlir_builder.getStringAttr("<non-deserializable>")));
-    return;
-  }
-  const flexbuffers::TypedVector& keys = map.Keys();
-  for (size_t i = 0; i < keys.size(); ++i) {
-    const char* key = keys[i].AsKey();
-    const flexbuffers::Reference& value = map[key];
-    attributes.emplace_back(mlir_builder.getNamedAttr(
-        key, mlir_builder.getStringAttr(value.ToString())));
-  }
+  CustomOptionsSpanToAttributes(custom_options, mlir_builder, attributes);
 }
 
 absl::StatusOr<std::string> ConvertFlatbufferDirectlyToJson(
@@ -1255,6 +1310,10 @@ absl::StatusOr<std::string> ConvertFlatbufferDirectlyToJson(
 
   uint64_t file_size = 0;
   ABSL_RETURN_IF_ERROR(env->GetFileSize(std::string(model_path), &file_size));
+  if (file_size > std::numeric_limits<size_t>::max()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("File size ", file_size, " exceeds limit."));
+  }
 
   ABSL_RETURN_IF_ERROR(
       StatusReporter::Report(reporter, LifecycleStage::kReadingFile, 0,
@@ -1276,7 +1335,7 @@ absl::StatusOr<std::string> ConvertFlatbufferDirectlyToJson(
       StatusReporter::Report(reporter, LifecycleStage::kReadingFile, 0,
                              file_size, "Reading .tflite file into memory"));
 
-  std::string content(file_size, '\0');
+  std::string content(static_cast<size_t>(file_size), '\0');
   absl::string_view content_slice;
   ABSL_RETURN_IF_ERROR(file->Read(0, content_slice, absl::MakeSpan(content)));
 
