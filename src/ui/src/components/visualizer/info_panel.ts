@@ -142,10 +142,14 @@ interface OutputItemMetadata extends KeyValue {
 }
 
 interface InputItem {
-  index: number;
+  index: number | string;
   opNode: OpNode;
   metadataList: KeyValueList;
   targetOpNode?: OpNode;
+}
+
+export function getInputDisplayIndex(edge: IncomingEdge): string {
+  return edge.targetNodeInputId;
 }
 
 const MIN_WIDTH = 64;
@@ -1178,7 +1182,7 @@ export class InfoPanel {
         edge.sourceNodeId
       ] as OpNode;
       this.inputItems.push({
-        index: i,
+        index: getInputDisplayIndex(edge),
         opNode: sourceOpNode,
         metadataList,
       });
